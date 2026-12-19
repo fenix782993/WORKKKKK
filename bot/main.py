@@ -38,12 +38,12 @@ def menu(config=None):
     symbols={"whatsapp":"🟢","vk":"🔵","max":"🟣"}
     for key,label in SERVICES.items():
         row=config.get(key); title=(row['label'] if row else f"Сдать {label}")
-        b.button(text=f"{symbols[key]} {title}",callback_data=f"submit:{key}")
-    b.button(text="👤 Профиль",callback_data="profile")
-    if NEWS_URL.startswith("https://t.me/"): b.button(text="📰 Новости",url=NEWS_URL)
-    else: b.button(text="📰 Новости",callback_data="news")
-    b.adjust(1); return b.as_markup()
-
+        b.button(text=f"{symbols[key]}  {title.upper()}",callback_data=f"submit:{key}")
+    b.button(text="👤 МОЙ ПРОФИЛЬ",callback_data="profile")
+    if NEWS_URL.startswith("https://t.me/"): b.button(text="📰 НОВОСТИ",url=NEWS_URL)
+    else: b.button(text="📰 НОВОСТИ",callback_data="news")
+    # Balanced compact grid: 2 services, 2 services/profile, news full width.
+    b.adjust(2,2,1); return b.as_markup()
 def request_actions(rid):
     b=InlineKeyboardBuilder(); b.button(text="✅ Принять",callback_data=f"claim:{rid}"); b.button(text="⏭ Пропустить",callback_data=f"skip:{rid}"); b.adjust(2); return b.as_markup()
 
@@ -63,11 +63,14 @@ async def log_event(c,rid,actor,event_name,details=None):
 @dp.message(CommandStart())
 async def start(m:Message):
     await ensure_user(m.from_user); cfg=await button_config()
-    caption=(f"{await premium_decor(2)}\n<b>Вас приветствует WORK team LaFenix</b>\n\n"
-    "В этом разделе вы можете подать заявку на учёт номера <b>WhatsApp, VK или MAX</b>, "
-    "посмотреть профиль и перейти в новостной канал.\n\n"
+    caption=(f"{await premium_decor(3)}\\n"
+    "<b><i>♛ WORK TEAM LAFENIX</i></b>\\n"
+    "<i>Добро пожаловать в рабочее пространство проекта.</i>\\n\\n"
+    "Здесь вы можете оформить заявку на учёт номера <b>WhatsApp · VK · MAX</b>, "
+    "открыть личный профиль и читать новости проекта.\\n\\n"
+    f"{await premium_decor(2)} <b><i>Выберите нужный раздел ниже.</i></b>\\n\\n"
     "<i>Принимаются только номера, которыми вы владеете или вправе распоряжаться. "
-    "Не отправляйте SMS-коды, пароли и коды входа.</i>")
+    "SMS-коды, OTP и пароли не запрашиваются.</i>")
     photo=Path(__file__).resolve().parent.parent/"assets"/"logo.webp"
     if photo.exists(): await m.answer_photo(FSInputFile(photo),caption=caption,reply_markup=menu(cfg),parse_mode="HTML")
     else: await m.answer(caption,reply_markup=menu(cfg),parse_mode="HTML")
