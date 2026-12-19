@@ -101,3 +101,8 @@ CREATE TABLE IF NOT EXISTS payout_requests (
 );
 CREATE INDEX IF NOT EXISTS idx_task_submissions_status ON task_submissions(status,created_at);
 CREATE INDEX IF NOT EXISTS idx_payout_requests_status ON payout_requests(status,created_at);
+
+CREATE TABLE IF NOT EXISTS work_sessions (
+ user_id BIGINT PRIMARY KEY REFERENCES users(telegram_id) ON DELETE CASCADE,
+ started_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
