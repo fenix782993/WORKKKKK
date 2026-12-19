@@ -174,7 +174,7 @@ async def submit_task(m: Message):
     b.button(text="✏️ ИЗМЕНИТЬ", callback_data="task:edit")
     b.button(text="❌ ОТМЕНА", callback_data="task:cancel")
     b.adjust(1)
-    await m.answer(f"<b>Проверьте заявку:</b>\\n{html.escape(report)}\\n\\nОтправить её проверяющим?", reply_markup=b.as_markup(), parse_mode="HTML")
+    await m.answer(f"<b>Проверьте заявку:</b>\n{html.escape(report)}\n\nОтправить её проверяющим?", reply_markup=b.as_markup(), parse_mode="HTML")
 
 @dp.callback_query(F.data == "task:edit")
 async def task_edit(q: CallbackQuery):
@@ -336,18 +336,28 @@ async def task_user_skip(q: CallbackQuery):
 @dp.message(F.photo)
 async def receive_task_proof(m: Message):
     async with pool.acquire() as db:
-        task = await db.fetchrow("SELECT id,reviewer_id FROM task_submissions WHERE user_id=$1 AND status='claimed' ORDER BY claimed_at DESC LIMIT 1", m.from_user.id)
+        task = await db.fetchrow(
+            "SELECT id,reviewer_id FROM task_submissions WHERE user_id=$1 AND status='claimed' ORDER BY claimed_at DESC LIMIT 1",
+            m.from_user.id
+        )
         if not task:
-            return
+            return await m.answer("У вас нет назначенной заявки, ожидающей скриншот.")
+        if not task["reviewer_id"]:
+            return await m.answer("У заявки пока нет назначенного проверяющего. Напишите администратору.")
         file_id = m.photo[-1].file_id
         await db.execute("UPDATE task_submissions SET proof_file_id=$1 WHERE id=$2", file_id, task["id"])
         await audit(db, m.from_user.id, "task_proof_uploaded", task["id"])
     try:
-        await m.bot.send_photo(task["reviewer_id"], file_id, caption=f"📷 Скриншот результата по заданию №{task['id']}\\nПользователь: {m.from_user.id}", reply_markup=proof_review_keyboard(task["id"]))
-    except Exception:
-        await m.answer("Скриншот сохранён, но не удалось уведомить проверяющего. Он увидит его при следующей проверке.")
+        await m.bot.send_photo(
+            chat_id=task["reviewer_id"],
+            photo=file_id,
+            caption=f"СКРИНШОТ ПО ЗАЯВКЕ №{task['id']}\nПользователь: {m.from_user.id}",
+            reply_markup=proof_review_keyboard(task["id"])
+        )
+    except Exception as e:
+        await m.answer(f"Фото сохранено в заявке №{task['id']}, но Telegram не доставил его проверяющему. Ошибка: {str(e)[:250]}")
         return
-    await m.answer("✅ Скриншот отправлен проверяющему. Ожидайте решения.")
+    await m.answer(f"Фото по заявке №{task['id']} отправлено проверяющему. Ожидайте решения.")
 
 @dp.callback_query(F.data.startswith("proof:"))
 async def review_task_proof(q: CallbackQuery):
@@ -518,7 +528,7 @@ async def admin_emoji_menu(q: CallbackQuery):
     b.button(text="⬅️ Назад", callback_data="admin:home")
     b.adjust(1)
     await q.message.answer(
-        "✨ <b>Настройка Premium Emoji</b>\\n"
+        "✨ <b>Настройка Premium Emoji</b>\n"
         "Выберите набор, затем отправьте боту одно сообщение с эмодзи из этого набора. "
         "Я сохраню настоящий custom_emoji_id и буду использовать его в сообщениях.",
         reply_markup=b.as_markup(), parse_mode="HTML")
@@ -565,8 +575,8 @@ async def admin_home(q: CallbackQuery):
     work = await setting("work_status","off")
     payouts = await setting("payout_status","closed")
     await q.message.answer(
-        f"<b>⚙️ ПАНЕЛЬ УПРАВЛЕНИЯ</b>\\nПриём работы: <b>{'ОТКРЫТ' if work == 'on' else 'ЗАКРЫТ'}</b>\\n"
-        f"Выплаты: <b>{'ОТКРЫТЫ' if payouts == 'open' else 'ЗАКРЫТЫ'}</b>\\n\\nВыберите действие:",
+        f"<b>⚙️ ПАНЕЛЬ УПРАВЛЕНИЯ</b>\nПриём работы: <b>{'ОТКРЫТ' if work == 'on' else 'ЗАКРЫТ'}</b>\n"
+        f"Выплаты: <b>{'ОТКРЫТЫ' if payouts == 'open' else 'ЗАКРЫТЫ'}</b>\n\nВыберите действие:",
         reply_markup=admin_keyboard(), parse_mode="HTML")
     await q.answer()
 
@@ -587,7 +597,7 @@ async def admin_toggle_work(q: CallbackQuery):
     await q.answer("Приём работы открыт" if value=="on" else "Приём работы закрыт",show_alert=True)
     work=await setting("work_status","off")
     payouts=await setting("payout_status","closed")
-    await q.message.answer(f"<b>⚙️ ПАНЕЛЬ УПРАВЛЕНИЯ</b>\\nПриём работы: <b>{'ОТКРЫТ' if work=='on' else 'ЗАКРЫТ'}</b>\\nВыплаты: <b>{'ОТКРЫТЫ' if payouts=='open' else 'ЗАКРЫТЫ'}</b>",reply_markup=admin_keyboard(),parse_mode="HTML")
+    await q.message.answer(f"<b>⚙️ ПАНЕЛЬ УПРАВЛЕНИЯ</b>\nПриём работы: <b>{'ОТКРЫТ' if work=='on' else 'ЗАКРЫТ'}</b>\nВыплаты: <b>{'ОТКРЫТЫ' if payouts=='open' else 'ЗАКРЫТЫ'}</b>",reply_markup=admin_keyboard(),parse_mode="HTML")
 
 @dp.callback_query(F.data == "admin:toggle_payout")
 async def admin_toggle_payout(q: CallbackQuery):
@@ -598,7 +608,7 @@ async def admin_toggle_payout(q: CallbackQuery):
     await q.answer("Выплаты открыты" if value=="open" else "Выплаты закрыты",show_alert=True)
     work=await setting("work_status","off")
     payouts=await setting("payout_status","closed")
-    await q.message.answer(f"<b>⚙️ ПАНЕЛЬ УПРАВЛЕНИЯ</b>\\nПриём работы: <b>{'ОТКРЫТ' if work=='on' else 'ЗАКРЫТ'}</b>\\nВыплаты: <b>{'ОТКРЫТЫ' if payouts=='open' else 'ЗАКРЫТЫ'}</b>",reply_markup=admin_keyboard(),parse_mode="HTML")
+    await q.message.answer(f"<b>⚙️ ПАНЕЛЬ УПРАВЛЕНИЯ</b>\nПриём работы: <b>{'ОТКРЫТ' if work=='on' else 'ЗАКРЫТ'}</b>\nВыплаты: <b>{'ОТКРЫТЫ' if payouts=='open' else 'ЗАКРЫТЫ'}</b>",reply_markup=admin_keyboard(),parse_mode="HTML")
 
 @dp.callback_query(F.data == "admin:stats")
 async def admin_stats(q: CallbackQuery):
@@ -609,7 +619,7 @@ async def admin_stats(q: CallbackQuery):
         reports=await db.fetchval("SELECT COUNT(*) FROM task_submissions")
         pending=await db.fetchval("SELECT COUNT(*) FROM task_submissions WHERE status='pending'")
         payouts=await db.fetchval("SELECT COUNT(*) FROM payout_requests WHERE status='pending'")
-    await q.message.answer(f"<b>📊 Статистика</b>\\nПользователи: {users}\\nОтчёты: {reports} (ожидают: {pending})\\nЗаявки на выплату: {payouts}",parse_mode="HTML",reply_markup=admin_keyboard())
+    await q.message.answer(f"<b>📊 Статистика</b>\nПользователи: {users}\nОтчёты: {reports} (ожидают: {pending})\nЗаявки на выплату: {payouts}",parse_mode="HTML",reply_markup=admin_keyboard())
     await q.answer()
 
 @dp.callback_query(F.data == "admin:users")
@@ -624,7 +634,7 @@ async def admin_users(q: CallbackQuery):
         b.button(text=f"{name} · ID {u['telegram_id']}",callback_data=f"admin:user:{u['telegram_id']}")
     b.button(text="⬅️ В панель",callback_data="admin:home")
     b.adjust(1)
-    await q.message.answer("<b>👥 Пользователи</b>\\nВыберите пользователя, чтобы посмотреть ID, баланс и назначить роль:",reply_markup=b.as_markup(),parse_mode="HTML")
+    await q.message.answer("<b>👥 Пользователи</b>\nВыберите пользователя, чтобы посмотреть ID, баланс и назначить роль:",reply_markup=b.as_markup(),parse_mode="HTML")
     await q.answer()
 
 @dp.callback_query(F.data.startswith("admin:user:"))
@@ -636,7 +646,7 @@ async def admin_user_detail(q: CallbackQuery):
         u=await db.fetchrow("SELECT telegram_id,username,full_name,role,balance_cents FROM users WHERE telegram_id=$1",uid)
     if not u:
         return await q.answer("Пользователь не найден",show_alert=True)
-    await q.message.answer(f"<b>Пользователь</b>\\nИмя: {html.escape(u['full_name'] or '—')}\\nUsername: @{html.escape(u['username'] or '—')}\\nID: <code>{uid}</code>\\nРоль: {ROLES.get(u['role'],u['role'])}\\nБаланс: {u['balance_cents']/100:.2f}",reply_markup=user_admin_keyboard(uid),parse_mode="HTML")
+    await q.message.answer(f"<b>Пользователь</b>\nИмя: {html.escape(u['full_name'] or '—')}\nUsername: @{html.escape(u['username'] or '—')}\nID: <code>{uid}</code>\nРоль: {ROLES.get(u['role'],u['role'])}\nБаланс: {u['balance_cents']/100:.2f}",reply_markup=user_admin_keyboard(uid),parse_mode="HTML")
     await q.answer()
 
 @dp.callback_query(F.data.startswith("admin:setrole:"))
@@ -654,9 +664,9 @@ async def admin_set_role(q: CallbackQuery):
         u=await db.fetchrow("SELECT telegram_id,username,full_name,role,balance_cents FROM users WHERE telegram_id=$1",uid)
     await q.answer("Роль обновлена",show_alert=True)
     await q.message.answer(
-        f"<b>Пользователь</b>\\nИмя: {html.escape(u['full_name'] or '—')}\\n"
-        f"Username: @{html.escape(u['username'] or '—')}\\nID: <code>{uid}</code>\\n"
-        f"Роль: {ROLES.get(u['role'],u['role'])}\\nБаланс: {u['balance_cents']/100:.2f}",
+        f"<b>Пользователь</b>\nИмя: {html.escape(u['full_name'] or '—')}\n"
+        f"Username: @{html.escape(u['username'] or '—')}\nID: <code>{uid}</code>\n"
+        f"Роль: {ROLES.get(u['role'],u['role'])}\nБаланс: {u['balance_cents']/100:.2f}",
         reply_markup=user_admin_keyboard(uid),parse_mode="HTML")
 
 @dp.callback_query(F.data == "admin:queue")
@@ -669,7 +679,7 @@ async def admin_queue(q: CallbackQuery):
         await q.message.answer("📭 Очередь отчётов пуста.",reply_markup=admin_keyboard())
     else:
         for r in rows:
-            await q.message.answer(f"<b>Отчёт №{r['id']}</b> · ID <code>{r['user_id']}</code>\\n{html.escape(r['report'][:2000])}",reply_markup=task_actions(r['id']),parse_mode="HTML")
+            await q.message.answer(f"<b>Отчёт №{r['id']}</b> · ID <code>{r['user_id']}</code>\n{html.escape(r['report'][:2000])}",reply_markup=task_actions(r['id']),parse_mode="HTML")
     await q.answer()
 
 
