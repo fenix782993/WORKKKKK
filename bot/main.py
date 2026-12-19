@@ -100,12 +100,15 @@ async def start(m: Message):
         ref = int(parts[1][3:])
     await ensure_user(m.from_user, ref)
     # Keep /start independent from image files, custom emoji entities and HTML parsing.
+    kb = home_keyboard()
+    if await manager(m.from_user.id):
+        kb = admin_home_keyboard(kb)
     await m.answer(
         "♛ WORK TEAM LAFENIX\n"
         "Рабочее пространство проекта\n\n"
         "Выполняйте задания, отправляйте отчёты и следите за балансом.\n\n"
         "Нажмите кнопку, чтобы начать.",
-        reply_markup=home_keyboard()
+        reply_markup=kb
     )
 
 @dp.callback_query(F.data == "work:start")
@@ -337,7 +340,143 @@ async def admin(m: Message):
     log = "\n".join(f"{x['created_at']:%d.%m %H:%M} · {x['actor_id']} · {x['action']} · {x['target_id'] or '—'}" for x in audit_rows)
     await m.answer(f"<b>♛ OWNER CONTROL</b>\n👥 Пользователи: {users}\n📨 Отчёты: {stats['total']}\n⏳ Ожидают: {stats['pending']}\n✅ Подтверждены: {stats['completed']}\n💰 Начислено: {stats['rewards']/100:.2f}\n\n<b>Последние действия:</b>\n{html.escape(log or 'Нет записей')}\n\nКоманды: /work on|off · /payouts on|off · /queue", parse_mode="HTML")
 
-async def main():
+
+def admin_home_keyboard(base=None):
+    b = InlineKeyboardBuilder()
+    b.button(text="🚀 НАЧАТЬ РАБОТУ", callback_data="work:start")
+    b.button(text="👤 МОЙ ПРОФИЛЬ", callback_data="profile")
+    if NEWS_URL.startswith("https://t.me/"):
+        b.button(text="📰 НОВОСТИ", url=NEWS_URL)
+    b.button(text="⚙️ ПАНЕЛЬ УПРАВЛЕНИЯ", callback_data="admin:home")
+    b.adjust(1, 2, 1)
+    return b.as_markup()
+
+def admin_keyboard():
+    b = InlineKeyboardBuilder()
+    b.button(text="👥 Пользователи и ID", callback_data="admin:users")
+    b.button(text="📨 Очередь отчётов", callback_data="admin:queue")
+    b.button(text="🚀 Приём работы", callback_data="admin:toggle_work")
+    b.button(text="💸 Выплаты", callback_data="admin:toggle_payout")
+    b.button(text="📊 Статистика", callback_data="admin:stats")
+    b.button(text="⬅️ В меню", callback_data="admin:back")
+    b.adjust(1, 2, 2, 1)
+    return b.as_markup()
+
+def user_admin_keyboard(uid):
+    b = InlineKeyboardBuilder()
+    for key,label in ROLES.items():
+        if key == "owner":
+            continue
+        b.button(text=f"Назначить: {label}", callback_data=f"admin:setrole:{uid}:{key}")
+    b.button(text="⬅️ К пользователям", callback_data="admin:users")
+    b.adjust(2,2,1)
+    return b.as_markup()
+
+@dp.callback_query(F.data == "admin:home")
+async def admin_home(q: CallbackQuery):
+    if not await manager(q.from_user.id):
+        return await q.answer("Нет доступа", show_alert=True)
+    work = await setting("work_status","off")
+    payouts = await setting("payout_status","closed")
+    await q.message.answer(
+        f"<b>⚙️ ПАНЕЛЬ УПРАВЛЕНИЯ</b>\\nПриём работы: <b>{'ОТКРЫТ' if work == 'on' else 'ЗАКРЫТ'}</b>\\n"
+        f"Выплаты: <b>{'ОТКРЫТЫ' if payouts == 'open' else 'ЗАКРЫТЫ'}</b>\\n\\nВыберите действие:",
+        reply_markup=admin_keyboard(), parse_mode="HTML")
+    await q.answer()
+
+@dp.callback_query(F.data == "admin:back")
+async def admin_back(q: CallbackQuery):
+    if not await manager(q.from_user.id):
+        return await q.answer("Нет доступа", show_alert=True)
+    kb=admin_home_keyboard()
+    await q.message.answer("Главное меню:", reply_markup=kb)
+    await q.answer()
+
+@dp.callback_query(F.data == "admin:toggle_work")
+async def admin_toggle_work(q: CallbackQuery):
+    if not await manager(q.from_user.id):
+        return await q.answer("Нет доступа", show_alert=True)
+    value="off" if await setting("work_status","off")=="on" else "on"
+    await set_setting("work_status",value,q.from_user.id)
+    await q.answer("Приём работы открыт" if value=="on" else "Приём работы закрыт",show_alert=True)
+    await admin_home(q)
+
+@dp.callback_query(F.data == "admin:toggle_payout")
+async def admin_toggle_payout(q: CallbackQuery):
+    if not await manager(q.from_user.id):
+        return await q.answer("Нет доступа", show_alert=True)
+    value="closed" if await setting("payout_status","closed")=="open" else "open"
+    await set_setting("payout_status",value,q.from_user.id)
+    await q.answer("Выплаты открыты" if value=="open" else "Выплаты закрыты",show_alert=True)
+    await admin_home(q)
+
+@dp.callback_query(F.data == "admin:stats")
+async def admin_stats(q: CallbackQuery):
+    if not await manager(q.from_user.id):
+        return await q.answer("Нет доступа",show_alert=True)
+    async with pool.acquire() as db:
+        users=await db.fetchval("SELECT COUNT(*) FROM users")
+        reports=await db.fetchval("SELECT COUNT(*) FROM task_submissions")
+        pending=await db.fetchval("SELECT COUNT(*) FROM task_submissions WHERE status='pending'")
+        payouts=await db.fetchval("SELECT COUNT(*) FROM payout_requests WHERE status='pending'")
+    await q.message.answer(f"<b>📊 Статистика</b>\\nПользователи: {users}\\nОтчёты: {reports} (ожидают: {pending})\\nЗаявки на выплату: {payouts}",parse_mode="HTML",reply_markup=admin_keyboard())
+    await q.answer()
+
+@dp.callback_query(F.data == "admin:users")
+async def admin_users(q: CallbackQuery):
+    if not await manager(q.from_user.id):
+        return await q.answer("Нет доступа",show_alert=True)
+    async with pool.acquire() as db:
+        rows=await db.fetch("SELECT telegram_id,username,full_name,role,balance_cents FROM users ORDER BY joined_at DESC LIMIT 30")
+    b=InlineKeyboardBuilder()
+    for u in rows:
+        name=(u["full_name"] or u["username"] or "Без имени")[:24]
+        b.button(text=f"{name} · ID {u['telegram_id']}",callback_data=f"admin:user:{u['telegram_id']}")
+    b.button(text="⬅️ В панель",callback_data="admin:home")
+    b.adjust(1)
+    await q.message.answer("<b>👥 Пользователи</b>\\nВыберите пользователя, чтобы посмотреть ID, баланс и назначить роль:",reply_markup=b.as_markup(),parse_mode="HTML")
+    await q.answer()
+
+@dp.callback_query(F.data.startswith("admin:user:"))
+async def admin_user_detail(q: CallbackQuery):
+    if not await manager(q.from_user.id):
+        return await q.answer("Нет доступа",show_alert=True)
+    uid=int(q.data.rsplit(":",1)[1])
+    async with pool.acquire() as db:
+        u=await db.fetchrow("SELECT telegram_id,username,full_name,role,balance_cents FROM users WHERE telegram_id=$1",uid)
+    if not u:
+        return await q.answer("Пользователь не найден",show_alert=True)
+    await q.message.answer(f"<b>Пользователь</b>\\nИмя: {html.escape(u['full_name'] or '—')}\\nUsername: @{html.escape(u['username'] or '—')}\\nID: <code>{uid}</code>\\nРоль: {ROLES.get(u['role'],u['role'])}\\nБаланс: {u['balance_cents']/100:.2f}",reply_markup=user_admin_keyboard(uid),parse_mode="HTML")
+    await q.answer()
+
+@dp.callback_query(F.data.startswith("admin:setrole:"))
+async def admin_set_role(q: CallbackQuery):
+    if not await manager(q.from_user.id):
+        return await q.answer("Нет доступа",show_alert=True)
+    _,_,uid_s,new_role=q.data.split(":")
+    uid=int(uid_s)
+    if new_role not in {"deputy","admin","buyer","user"}:
+        return await q.answer("Недопустимая роль",show_alert=True)
+    async with pool.acquire() as db:
+        await db.execute("UPDATE users SET role=$1 WHERE telegram_id=$2",new_role,uid)
+        await audit(db,q.from_user.id,"role_changed",uid,new_role)
+    await q.answer("Роль обновлена",show_alert=True)
+    await admin_user_detail(q)
+
+@dp.callback_query(F.data == "admin:queue")
+async def admin_queue(q: CallbackQuery):
+    if not await reviewer(q.from_user.id):
+        return await q.answer("Нет доступа",show_alert=True)
+    async with pool.acquire() as db:
+        rows=await db.fetch("SELECT id,user_id,report FROM task_submissions WHERE status='pending' ORDER BY created_at LIMIT 15")
+    if not rows:
+        await q.message.answer("📭 Очередь отчётов пуста.",reply_markup=admin_keyboard())
+    else:
+        for r in rows:
+            await q.message.answer(f"<b>Отчёт №{r['id']}</b> · ID <code>{r['user_id']}</code>\\n{html.escape(r['report'][:2000])}",reply_markup=task_actions(r['id']),parse_mode="HTML")
+    await q.answer()
+
+\nasync def main():
     global pool
     if not TOKEN or not DATABASE_URL:
         raise RuntimeError("Set BOT_TOKEN and DATABASE_URL in Render environment variables.")
