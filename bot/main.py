@@ -99,18 +99,14 @@ async def start(m: Message):
     if len(parts) == 2 and parts[1].startswith("ref") and parts[1][3:].isdigit():
         ref = int(parts[1][3:])
     await ensure_user(m.from_user, ref)
-    caption = (f"{await decoration(3)}\n<b><i>♛ WORK TEAM LAFENIX</i></b>\n"
-               "<i>Рабочее пространство проекта</i>\n\n"
-               "Выполняйте задания, отправляйте отчёты и следите за балансом.\n\n"
-               f"{await decoration(2)} <b>Нажмите, чтобы начать.</b>")
-    photo = Path(__file__).resolve().parent.parent / "assets" / "logo.png"
-    if photo.exists():
-        try:
-            await m.answer_photo(FSInputFile(photo), caption=caption, reply_markup=home_keyboard(), parse_mode="HTML")
-            return
-        except Exception:
-            pass
-    await m.answer(caption, reply_markup=home_keyboard(), parse_mode="HTML")
+    # Keep /start independent from image files, custom emoji entities and HTML parsing.
+    await m.answer(
+        "♛ WORK TEAM LAFENIX\n"
+        "Рабочее пространство проекта\n\n"
+        "Выполняйте задания, отправляйте отчёты и следите за балансом.\n\n"
+        "Нажмите кнопку, чтобы начать.",
+        reply_markup=home_keyboard()
+    )
 
 @dp.callback_query(F.data == "work:start")
 async def begin_work(q: CallbackQuery):
