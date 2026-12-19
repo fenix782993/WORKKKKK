@@ -81,7 +81,7 @@ def home_keyboard():
 
 def work_keyboard():
     b = InlineKeyboardBuilder()
-    b.button(text="✦ СДАТЬ ЗАДАНИЕ ✦", callback_data="task:new")
+    b.button(text="📤 СДАТЬ ВЦ", callback_data="task:new")
     b.button(text="✦ ВЫПЛАТЫ ✦", callback_data="payout:info")
     b.button(text="✦ МОЙ ПРОФИЛЬ ✦", callback_data="profile")
     b.button(text="✦ ПРИГЛАСИТЬ ДРУГА ✦", callback_data="referral")
@@ -141,7 +141,29 @@ async def new_task(q: CallbackQuery):
 
 @dp.message(F.text & ~F.text.startswith("/"))
 async def submit_task(m: Message):
-    if TASK_DRAFTS.get(m.from_user.id) != "awaiting_text":
+    state = TASK_DRAFTS.get(m.from_user.id)
+    if state == "awaiting_failure":
+        raw = (m.text or "").strip()
+        import re
+        match = re.search(r"(\d+)", raw)
+        if not match:
+            return await m.answer("Укажите длительность в минутах и причину. Например: 25 минут — задание сорвалось.")
+        minutes = max(0, min(int(match.group(1)), 100000))
+        async with pool.acquire() as db:
+            task = await db.fetchrow("""UPDATE task_submissions SET status='rejected',finished_at=NOW(),work_minutes=$1,outcome_note=$2
+            WHERE id=(SELECT id FROM task_submissions WHERE user_id=$3 AND status='claimed' ORDER BY claimed_at DESC LIMIT 1)
+            RETURNING id,reviewer_id""", minutes, raw[:1000], m.from_user.id)
+        TASK_DRAFTS.pop(m.from_user.id, None)
+        if not task:
+            return await m.answer("Активная заявка не найдена.")
+        await m.answer(f"Срыв по заявке №{task['id']} записан. Время: {minutes} мин.")
+        if task["reviewer_id"]:
+            try:
+                await m.bot.send_message(task["reviewer_id"], f"⚠️ Срыв заявки №{task['id']}. Время: {minutes} мин.\n{html.escape(raw[:900])}", parse_mode="HTML")
+            except Exception:
+                pass
+        return
+    if state != "awaiting_text":
         return
     report = (m.text or "").strip()[:4000]
     if len(report) < 10:
@@ -280,11 +302,36 @@ async def claim_task(q: CallbackQuery):
     async with pool.acquire() as db:
         user_id = await db.fetchval("SELECT user_id FROM task_submissions WHERE id=$1", tid)
     try:
-        await q.bot.send_message(user_id, f"Ваше задание №{tid} взял проверяющий. Когда выполните работу, отправьте сюда скриншот результата.")
+        b = InlineKeyboardBuilder()
+        b.button(text="⏭ СКИП / СРЫВ", callback_data=f"task:user_skip:{tid}")
+        b.button(text="✅ ПОСТАВИЛ", callback_data=f"task:placed:{tid}")
+        b.adjust(2)
+        await q.bot.send_message(user_id, f"Заявка №{tid} назначена проверяющему. После завершения нажмите «ПОСТАВИЛ» и прикрепите скриншот. Если произошёл срыв — нажмите «СКИП / СРЫВ».", reply_markup=b.as_markup())
     except Exception:
         pass
     await q.message.answer(f"Задание №{tid} закреплено за вами. Ожидайте скриншот результата от пользователя.")
     await q.answer("Взято в работу")
+
+@dp.callback_query(F.data.startswith("task:placed:"))
+async def task_placed(q: CallbackQuery):
+    tid = int(q.data.rsplit(":", 1)[1])
+    async with pool.acquire() as db:
+        ok = await db.fetchval("SELECT EXISTS(SELECT 1 FROM task_submissions WHERE id=$1 AND user_id=$2 AND status='claimed')", tid, q.from_user.id)
+    if not ok:
+        return await q.answer("Активная заявка не найдена.", show_alert=True)
+    await q.message.answer(f"Прикрепите скриншот по заявке №{tid}.")
+    await q.answer("Жду скриншот")
+
+@dp.callback_query(F.data.startswith("task:user_skip:"))
+async def task_user_skip(q: CallbackQuery):
+    tid = int(q.data.rsplit(":", 1)[1])
+    async with pool.acquire() as db:
+        ok = await db.fetchval("SELECT EXISTS(SELECT 1 FROM task_submissions WHERE id=$1 AND user_id=$2 AND status='claimed')", tid, q.from_user.id)
+    if not ok:
+        return await q.answer("Активная заявка не найдена.", show_alert=True)
+    TASK_DRAFTS[q.from_user.id] = "awaiting_failure"
+    await q.message.answer("Напишите, сколько минут продержалось задание, и кратко укажите причину срыва. Например: 25 минут — задание сорвалось.")
+    await q.answer()
 
 @dp.message(F.photo)
 async def receive_task_proof(m: Message):
@@ -293,7 +340,6 @@ async def receive_task_proof(m: Message):
         if not task:
             return
         file_id = m.photo[-1].file_id
-        await db.execute("ALTER TABLE task_submissions ADD COLUMN IF NOT EXISTS proof_file_id TEXT")
         await db.execute("UPDATE task_submissions SET proof_file_id=$1 WHERE id=$2", file_id, task["id"])
         await audit(db, m.from_user.id, "task_proof_uploaded", task["id"])
     try:
@@ -635,6 +681,8 @@ async def main():
     schema = Path(__file__).resolve().parent.parent / "schema.sql"
     async with pool.acquire() as c:
         await c.execute(schema.read_text(encoding="utf-8"))
+        await c.execute("ALTER TABLE task_submissions ADD COLUMN IF NOT EXISTS proof_file_id TEXT")
+        await c.execute("ALTER TABLE task_submissions ADD COLUMN IF NOT EXISTS outcome_note TEXT")
         # Open the work menu by default for today's launch; managers can still close it with /work off.
         await c.execute("""
             INSERT INTO app_settings(key,value) VALUES('work_status','on')
