@@ -105,9 +105,12 @@ async def start(m: Message):
                f"{await decoration(2)} <b>Нажмите, чтобы начать.</b>")
     photo = Path(__file__).resolve().parent.parent / "assets" / "logo.png"
     if photo.exists():
-        await m.answer_photo(FSInputFile(photo), caption=caption, reply_markup=home_keyboard(), parse_mode="HTML")
-    else:
-        await m.answer(caption, reply_markup=home_keyboard(), parse_mode="HTML")
+        try:
+            await m.answer_photo(FSInputFile(photo), caption=caption, reply_markup=home_keyboard(), parse_mode="HTML")
+            return
+        except Exception:
+            pass
+    await m.answer(caption, reply_markup=home_keyboard(), parse_mode="HTML")
 
 @dp.callback_query(F.data == "work:start")
 async def begin_work(q: CallbackQuery):
