@@ -86,7 +86,8 @@ def work_keyboard():
     b.button(text="✦ ВЫПЛАТЫ ✦", callback_data="payout:info")
     b.button(text="✦ МОЙ ПРОФИЛЬ ✦", callback_data="profile")
     b.button(text="✦ ПРИГЛАСИТЬ ДРУГА ✦", callback_data="referral")
-    b.adjust(2, 2)
+    b.button(text="📋 ИСТОРИЯ ЗАЯВОК", callback_data="task:history")
+    b.adjust(2, 2, 1)
     return b.as_markup()
 
 def task_actions(task_id):
@@ -203,6 +204,28 @@ async def task_confirm(q: CallbackQuery):
         await audit(c, q.from_user.id, "task_submitted", row["id"])
     await q.message.answer(f"📨 <b>Заявка №{row['id']} отправлена</b>\nСтатус: <b>ОЖИДАЕТ НАЗНАЧЕНИЯ</b>\nПроверяющий появится после взятия заявки из очереди.", parse_mode="HTML")
     await q.answer("Заявка отправлена")
+
+@dp.callback_query(F.data == "task:history")
+async def task_history(q: CallbackQuery):
+    async with pool.acquire() as db:
+        rows = await db.fetch("""SELECT id,status,created_at,finished_at,work_minutes,outcome_note
+            FROM task_submissions WHERE user_id=$1 ORDER BY created_at DESC LIMIT 15""", q.from_user.id)
+    if not rows:
+        await q.message.answer("📋 История пока пуста.")
+    else:
+        labels = {"pending":"Ожидает","claimed":"В работе","completed":"Принята","rejected":"Отклонена","expired":"Сорвана"}
+        lines = ["<b>📋 МОЯ ИСТОРИЯ ЗАЯВОК</b>", "━━━━━━━━━━━━━━━━━━"]
+        for r in rows:
+            created = r["created_at"].strftime("%d.%m.%Y %H:%M")
+            ended = r["finished_at"].strftime("%d.%m.%Y %H:%M") if r["finished_at"] else "—"
+            lines.append(f"№{r['id']} · <b>{labels.get(r['status'], r['status'])}</b>\nСоздана: {created} · Завершена: {ended}")
+            if r["work_minutes"]:
+                lines.append(f"Время: {r['work_minutes']} мин.")
+            if r["outcome_note"]:
+                lines.append(f"Причина: {html.escape(r['outcome_note'][:250])}")
+            lines.append("────────────")
+        await q.message.answer("\n".join(lines), parse_mode="HTML")
+    await q.answer()
 
 @dp.callback_query(F.data == "profile")
 async def profile(q: CallbackQuery):
