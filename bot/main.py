@@ -9,6 +9,7 @@ from aiohttp import web
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
 from aiogram.types import Message, CallbackQuery, FSInputFile
+from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from dotenv import load_dotenv
 
@@ -142,7 +143,8 @@ async def new_task(q: CallbackQuery):
 @dp.message(F.text & ~F.text.startswith("/"))
 async def submit_task(m: Message):
     state = TASK_DRAFTS.get(m.from_user.id)
-    if state == "awaiting_failure":
+    if isinstance(state, str) and state.startswith("awaiting_failure:"):
+        task_id = int(state.split(":", 1)[1])
         raw = (m.text or "").strip()
         import re
         match = re.search(r"(\d+)", raw)
@@ -150,9 +152,9 @@ async def submit_task(m: Message):
             return await m.answer("Укажите длительность в минутах и причину. Например: 25 минут — задание сорвалось.")
         minutes = max(0, min(int(match.group(1)), 100000))
         async with pool.acquire() as db:
-            task = await db.fetchrow("""UPDATE task_submissions SET status='rejected',finished_at=NOW(),work_minutes=$1,outcome_note=$2
-            WHERE id=(SELECT id FROM task_submissions WHERE user_id=$3 AND status='claimed' ORDER BY claimed_at DESC LIMIT 1)
-            RETURNING id,reviewer_id""", minutes, raw[:1000], m.from_user.id)
+            task = await db.fetchrow("""UPDATE task_submissions SET status='expired',finished_at=NOW(),work_minutes=$1,outcome_note=$2
+            WHERE id=$3 AND user_id=$4 AND status='claimed'
+            RETURNING id,reviewer_id""", minutes, raw[:1000], task_id, m.from_user.id)
         TASK_DRAFTS.pop(m.from_user.id, None)
         if not task:
             return await m.answer("Активная заявка не найдена.")
@@ -164,7 +166,7 @@ async def submit_task(m: Message):
                 pass
         return
     if state != "awaiting_text":
-        return
+        raise SkipHandler
     report = (m.text or "").strip()[:4000]
     if len(report) < 10:
         return await m.answer("Опишите задание подробнее (минимум 10 символов).")
@@ -200,7 +202,7 @@ async def task_confirm(q: CallbackQuery):
         row = await c.fetchrow("INSERT INTO task_submissions(user_id,title,report) VALUES($1,$2,$3) RETURNING id", q.from_user.id, "Задание пользователя", report)
         await audit(c, q.from_user.id, "task_submitted", row["id"])
     TASK_DRAFTS.pop(q.from_user.id, None)
-    await q.message.answer(f"✅ Заявка №{row['id']} отправлена. Ожидайте, пока проверяющий возьмёт её в работу.")
+    await q.message.answer(f"📨 <b>Заявка №{row['id']} отправлена</b>\nСтатус: <b>ОЖИДАЕТ НАЗНАЧЕНИЯ</b>\nПроверяющий появится после взятия заявки из очереди.", parse_mode="HTML")
     await q.answer("Заявка отправлена")
 
 @dp.callback_query(F.data == "profile")
@@ -309,7 +311,7 @@ async def claim_task(q: CallbackQuery):
         await q.bot.send_message(user_id, f"Заявка №{tid} назначена проверяющему. После завершения нажмите «ПОСТАВИЛ» и прикрепите скриншот. Если произошёл срыв — нажмите «СКИП / СРЫВ».", reply_markup=b.as_markup())
     except Exception:
         pass
-    await q.message.answer(f"Задание №{tid} закреплено за вами. Ожидайте скриншот результата от пользователя.")
+    await q.message.answer(f"Заявка №{tid} закреплена за вами. Ожидайте фото результата от пользователя.")
     await q.answer("Взято в работу")
 
 @dp.callback_query(F.data.startswith("task:placed:"))
@@ -319,8 +321,9 @@ async def task_placed(q: CallbackQuery):
         ok = await db.fetchval("SELECT EXISTS(SELECT 1 FROM task_submissions WHERE id=$1 AND user_id=$2 AND status='claimed')", tid, q.from_user.id)
     if not ok:
         return await q.answer("Активная заявка не найдена.", show_alert=True)
-    await q.message.answer(f"Прикрепите скриншот по заявке №{tid}.")
-    await q.answer("Жду скриншот")
+    PROOF_UPLOADS[q.from_user.id] = tid
+    await q.message.answer(f"📸 <b>Заявка №{tid}</b>\nПрикрепите фотографию результата. Она будет отправлена назначенному проверяющему.", parse_mode="HTML")
+    await q.answer("Ожидаю фотографию")
 
 @dp.callback_query(F.data.startswith("task:user_skip:"))
 async def task_user_skip(q: CallbackQuery):
@@ -329,24 +332,30 @@ async def task_user_skip(q: CallbackQuery):
         ok = await db.fetchval("SELECT EXISTS(SELECT 1 FROM task_submissions WHERE id=$1 AND user_id=$2 AND status='claimed')", tid, q.from_user.id)
     if not ok:
         return await q.answer("Активная заявка не найдена.", show_alert=True)
-    TASK_DRAFTS[q.from_user.id] = "awaiting_failure"
+    TASK_DRAFTS[q.from_user.id] = f"awaiting_failure:{tid}"
     await q.message.answer("Напишите, сколько минут продержалось задание, и кратко укажите причину срыва. Например: 25 минут — задание сорвалось.")
     await q.answer()
 
 @dp.message(F.photo)
 async def receive_task_proof(m: Message):
+    task_id = PROOF_UPLOADS.get(m.from_user.id)
+    if not task_id:
+        return await m.answer("Сначала откройте назначенную заявку и нажмите «ПОСТАВИЛ».")
     async with pool.acquire() as db:
         task = await db.fetchrow(
-            "SELECT id,reviewer_id FROM task_submissions WHERE user_id=$1 AND status='claimed' ORDER BY claimed_at DESC LIMIT 1",
-            m.from_user.id
+            "SELECT id,reviewer_id,proof_file_id FROM task_submissions WHERE id=$1 AND user_id=$2 AND status='claimed'",
+            task_id, m.from_user.id
         )
         if not task:
             return await m.answer("У вас нет назначенной заявки, ожидающей скриншот.")
         if not task["reviewer_id"]:
             return await m.answer("У заявки пока нет назначенного проверяющего. Напишите администратору.")
+        if task["proof_file_id"]:
+            return await m.answer("Фото по этой заявке уже отправлено. Дождитесь решения проверяющего.")
         file_id = m.photo[-1].file_id
         await db.execute("UPDATE task_submissions SET proof_file_id=$1 WHERE id=$2", file_id, task["id"])
         await audit(db, m.from_user.id, "task_proof_uploaded", task["id"])
+    PROOF_UPLOADS.pop(m.from_user.id, None)
     try:
         await m.bot.send_photo(
             chat_id=task["reviewer_id"],
@@ -367,7 +376,7 @@ async def review_task_proof(q: CallbackQuery):
     tid = int(task_id)
     status = "completed" if action == "accept" else "rejected"
     async with pool.acquire() as db:
-        task = await db.fetchrow("UPDATE task_submissions SET status=$1,finished_at=NOW(),reviewer_id=$2 WHERE id=$3 AND status='claimed' AND reviewer_id=$2 RETURNING user_id", status, q.from_user.id, tid)
+        task = await db.fetchrow("UPDATE task_submissions SET status=$1,finished_at=NOW(),reviewer_id=$2 WHERE id=$3 AND status='claimed' AND reviewer_id=$2 AND proof_file_id IS NOT NULL RETURNING user_id", status, q.from_user.id, tid)
         if task:
             await audit(db, q.from_user.id, "task_proof_"+action, tid)
     if not task:
@@ -696,7 +705,7 @@ async def main():
         # Open the work menu by default for today's launch; managers can still close it with /work off.
         await c.execute("""
             INSERT INTO app_settings(key,value) VALUES('work_status','on')
-            ON CONFLICT(key) DO UPDATE SET value='on',updated_at=NOW()
+            ON CONFLICT(key) DO NOTHING
         """)
         for owner in OWNERS:
             await c.execute("""INSERT INTO users(telegram_id,role,full_name) VALUES($1,'owner','Owner')
