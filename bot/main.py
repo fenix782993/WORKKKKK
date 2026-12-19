@@ -63,17 +63,19 @@ async def log_event(c,rid,actor,event_name,details=None):
 @dp.message(CommandStart())
 async def start(m:Message):
     await ensure_user(m.from_user); cfg=await button_config()
-    caption=(f"{await premium_decor(3)}\\n"
-    "<b><i>♛ WORK TEAM LAFENIX</i></b>\\n"
-    "<i>Добро пожаловать в рабочее пространство проекта.</i>\\n\\n"
+    caption=(f"{await premium_decor(3)}\n"
+    "<b><i>♛ WORK TEAM LAFENIX</i></b>\n"
+    "<i>Добро пожаловать в рабочее пространство проекта.</i>\n\n"
     "Здесь вы можете оформить заявку на учёт номера <b>WhatsApp · VK · MAX</b>, "
-    "открыть личный профиль и читать новости проекта.\\n\\n"
-    f"{await premium_decor(2)} <b><i>Выберите нужный раздел ниже.</i></b>\\n\\n"
+    "открыть личный профиль и читать новости проекта.\n\n"
+    f"{await premium_decor(2)} <b><i>Выберите нужный раздел ниже.</i></b>\n\n"
     "<i>Принимаются только номера, которыми вы владеете или вправе распоряжаться. "
     "SMS-коды, OTP и пароли не запрашиваются.</i>")
-    photo=Path(__file__).resolve().parent.parent/"assets"/"logo.webp"
-    if photo.exists(): await m.answer_photo(FSInputFile(photo),caption=caption,reply_markup=menu(cfg),parse_mode="HTML")
-    else: await m.answer(caption,reply_markup=menu(cfg),parse_mode="HTML")
+    photo=Path(__file__).resolve().parent.parent/"assets"/"logo.png"
+    if photo.exists():
+        await m.answer_photo(FSInputFile(photo),caption=caption,reply_markup=menu(cfg),parse_mode="HTML")
+    else:
+        await m.answer(caption,reply_markup=menu(cfg),parse_mode="HTML")
 
 @dp.callback_query(F.data.startswith("submit:"))
 async def choose_service(q:CallbackQuery):
