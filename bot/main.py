@@ -19,6 +19,7 @@ DATABASE_URL = os.getenv("DATABASE_URL", "")
 NEWS_URL = os.getenv("NEWS_CHANNEL_URL", "")
 dp = Dispatcher()
 pool = None
+EMOJI_SETUP = {}
 ROLES = {"owner": "Владелец", "deputy": "Заместитель", "admin": "Администратор", "buyer": "Проверяющий", "user": "Пользователь"}
 
 async def audit(c, actor, action, target=None, details=None):
@@ -358,6 +359,7 @@ def admin_keyboard():
     b.button(text="🚀 Приём работы", callback_data="admin:toggle_work")
     b.button(text="💸 Выплаты", callback_data="admin:toggle_payout")
     b.button(text="📊 Статистика", callback_data="admin:stats")
+    b.button(text="✨ Настроить Premium Emoji", callback_data="admin:emoji")
     b.button(text="⬅️ В меню", callback_data="admin:back")
     b.adjust(1, 2, 2, 1)
     return b.as_markup()
@@ -371,6 +373,58 @@ def user_admin_keyboard(uid):
     b.button(text="⬅️ К пользователям", callback_data="admin:users")
     b.adjust(2,2,1)
     return b.as_markup()
+
+
+@dp.callback_query(F.data == "admin:emoji")
+async def admin_emoji_menu(q: CallbackQuery):
+    if not await manager(q.from_user.id):
+        return await q.answer("Нет доступа", show_alert=True)
+    b = InlineKeyboardBuilder()
+    b.button(text="🧩 Vector Icons", callback_data="admin:emoji:vector")
+    b.button(text="💳 FinanceEmoji", callback_data="admin:emoji:finance")
+    b.button(text="📰 NewsEmoji", callback_data="admin:emoji:news")
+    b.button(text="⬅️ Назад", callback_data="admin:home")
+    b.adjust(1)
+    await q.message.answer(
+        "✨ <b>Настройка Premium Emoji</b>\\n"
+        "Выберите набор, затем отправьте боту одно сообщение с эмодзи из этого набора. "
+        "Я сохраню настоящий custom_emoji_id и буду использовать его в сообщениях.",
+        reply_markup=b.as_markup(), parse_mode="HTML")
+    await q.answer()
+
+@dp.callback_query(F.data.startswith("admin:emoji:"))
+async def admin_emoji_pick(q: CallbackQuery):
+    if not await manager(q.from_user.id):
+        return await q.answer("Нет доступа", show_alert=True)
+    pack = q.data.rsplit(":", 1)[1]
+    labels = {"vector": "Vector Icons", "finance": "FinanceEmoji", "news": "NewsEmoji"}
+    if pack not in labels:
+        return await q.answer("Неизвестный набор", show_alert=True)
+    EMOJI_SETUP[q.from_user.id] = pack
+    await q.message.answer(
+        f"Отправьте сейчас одно Premium Emoji из набора <b>{labels[pack]}</b> отдельным сообщением.",
+        parse_mode="HTML")
+    await q.answer()
+
+@dp.message(F.entities)
+async def capture_custom_emoji(m: Message):
+    pack = EMOJI_SETUP.get(m.from_user.id)
+    if not pack:
+        return
+    ids = [e.custom_emoji_id for e in (m.entities or []) if e.type == "custom_emoji" and e.custom_emoji_id]
+    if not ids:
+        await m.answer("В сообщении не найден Premium Emoji. Откройте выбранный набор и отправьте один эмодзи ещё раз.")
+        return
+    async with pool.acquire() as db:
+        await db.execute(
+            """INSERT INTO button_settings(key,label,custom_emoji_id,updated_by)
+            VALUES($1,$2,$3,$4)
+            ON CONFLICT(key) DO UPDATE SET label=EXCLUDED.label,
+            custom_emoji_id=EXCLUDED.custom_emoji_id,updated_by=EXCLUDED.updated_by,updated_at=NOW()""",
+            "premium_" + pack, pack, ids[0], m.from_user.id)
+        await audit(db, m.from_user.id, "premium_emoji_saved", pack, ids[0])
+    EMOJI_SETUP.pop(m.from_user.id, None)
+    await m.answer("✨ Premium Emoji сохранён. Теперь он доступен для оформления сообщений.")
 
 @dp.callback_query(F.data == "admin:home")
 async def admin_home(q: CallbackQuery):
@@ -486,7 +540,8 @@ async def admin_queue(q: CallbackQuery):
             await q.message.answer(f"<b>Отчёт №{r['id']}</b> · ID <code>{r['user_id']}</code>\\n{html.escape(r['report'][:2000])}",reply_markup=task_actions(r['id']),parse_mode="HTML")
     await q.answer()
 
-\nasync def main():
+
+async def main():
     global pool
     if not TOKEN or not DATABASE_URL:
         raise RuntimeError("Set BOT_TOKEN and DATABASE_URL in Render environment variables.")
