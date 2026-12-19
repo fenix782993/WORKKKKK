@@ -460,8 +460,14 @@ async def admin_set_role(q: CallbackQuery):
     async with pool.acquire() as db:
         await db.execute("UPDATE users SET role=$1 WHERE telegram_id=$2",new_role,uid)
         await audit(db,q.from_user.id,"role_changed",uid,new_role)
+    async with pool.acquire() as db:
+        u=await db.fetchrow("SELECT telegram_id,username,full_name,role,balance_cents FROM users WHERE telegram_id=$1",uid)
     await q.answer("Роль обновлена",show_alert=True)
-    await admin_user_detail(q)
+    await q.message.answer(
+        f"<b>Пользователь</b>\\nИмя: {html.escape(u['full_name'] or '—')}\\n"
+        f"Username: @{html.escape(u['username'] or '—')}\\nID: <code>{uid}</code>\\n"
+        f"Роль: {ROLES.get(u['role'],u['role'])}\\nБаланс: {u['balance_cents']/100:.2f}",
+        reply_markup=user_admin_keyboard(uid),parse_mode="HTML")
 
 @dp.callback_query(F.data == "admin:queue")
 async def admin_queue(q: CallbackQuery):
