@@ -194,14 +194,13 @@ async def task_cancel(q: CallbackQuery):
 
 @dp.callback_query(F.data == "task:confirm")
 async def task_confirm(q: CallbackQuery):
-    report = TASK_DRAFTS.get(q.from_user.id)
-    if not report or report == "awaiting_text":
+    report = TASK_DRAFTS.pop(q.from_user.id, None)
+    if not report or report == "awaiting_text" or (isinstance(report, str) and report.startswith("awaiting_failure:")):
         return await q.answer("Черновик не найден. Начните отправку заново.", show_alert=True)
     await ensure_user(q.from_user)
     async with pool.acquire() as c:
         row = await c.fetchrow("INSERT INTO task_submissions(user_id,title,report) VALUES($1,$2,$3) RETURNING id", q.from_user.id, "Задание пользователя", report)
         await audit(c, q.from_user.id, "task_submitted", row["id"])
-    TASK_DRAFTS.pop(q.from_user.id, None)
     await q.message.answer(f"📨 <b>Заявка №{row['id']} отправлена</b>\nСтатус: <b>ОЖИДАЕТ НАЗНАЧЕНИЯ</b>\nПроверяющий появится после взятия заявки из очереди.", parse_mode="HTML")
     await q.answer("Заявка отправлена")
 
@@ -355,7 +354,6 @@ async def receive_task_proof(m: Message):
         file_id = m.photo[-1].file_id
         await db.execute("UPDATE task_submissions SET proof_file_id=$1 WHERE id=$2", file_id, task["id"])
         await audit(db, m.from_user.id, "task_proof_uploaded", task["id"])
-    PROOF_UPLOADS.pop(m.from_user.id, None)
     try:
         await m.bot.send_photo(
             chat_id=task["reviewer_id"],
@@ -366,6 +364,7 @@ async def receive_task_proof(m: Message):
     except Exception as e:
         await m.answer(f"Фото сохранено в заявке №{task['id']}, но Telegram не доставил его проверяющему. Ошибка: {str(e)[:250]}")
         return
+    PROOF_UPLOADS.pop(m.from_user.id, None)
     await m.answer(f"Фото по заявке №{task['id']} отправлено проверяющему. Ожидайте решения.")
 
 @dp.callback_query(F.data.startswith("proof:"))
@@ -702,7 +701,7 @@ async def main():
         await c.execute(schema.read_text(encoding="utf-8"))
         await c.execute("ALTER TABLE task_submissions ADD COLUMN IF NOT EXISTS proof_file_id TEXT")
         await c.execute("ALTER TABLE task_submissions ADD COLUMN IF NOT EXISTS outcome_note TEXT")
-        # Open the work menu by default for today's launch; managers can still close it with /work off.
+        # Initialize work availability only once; preserve manager changes across restarts.
         await c.execute("""
             INSERT INTO app_settings(key,value) VALUES('work_status','on')
             ON CONFLICT(key) DO NOTHING
