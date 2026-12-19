@@ -1,276 +1,358 @@
-import asyncio, os, re, html, random
-from aiohttp import web
+import asyncio
+import html
+import os
+import random
 from pathlib import Path
+
 import asyncpg
+from aiohttp import web
 from aiogram import Bot, Dispatcher, F
-from aiogram.filters import CommandStart, Command
-from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, FSInputFile
+from aiogram.filters import Command, CommandStart
+from aiogram.types import Message, CallbackQuery, FSInputFile
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from dotenv import load_dotenv
 
 load_dotenv()
-OWNERS={1579265441,1228899924,810823857}
-SERVICES={"whatsapp":"WhatsApp","vk":"VK","max":"MAX"}
-TOKEN=os.getenv("BOT_TOKEN","")
-DATABASE_URL=os.getenv("DATABASE_URL","")
-NEWS_URL=os.getenv("NEWS_CHANNEL_URL","")
-dp=Dispatcher(); pool=None
+OWNERS = {1579265441, 1228899924, 810823857}
+TOKEN = os.getenv("BOT_TOKEN", "")
+DATABASE_URL = os.getenv("DATABASE_URL", "")
+NEWS_URL = os.getenv("NEWS_CHANNEL_URL", "")
+dp = Dispatcher()
+pool = None
+ROLES = {"owner": "Владелец", "deputy": "Заместитель", "admin": "Администратор", "buyer": "Проверяющий", "user": "Пользователь"}
 
-async def button_config():
+async def audit(c, actor, action, target=None, details=None):
+    await c.execute("INSERT INTO audit_log(actor_id,action,target_id,details) VALUES($1,$2,$3,$4)", actor, action, str(target) if target is not None else None, details)
+
+async def ensure_user(tg, ref=None):
     async with pool.acquire() as c:
-        rows=await c.fetch("SELECT key,label,custom_emoji_id FROM button_settings")
-    return {r['key']:r for r in rows}
+        await c.execute("""INSERT INTO users(telegram_id,username,full_name,role)
+        VALUES($1,$2,$3,$4) ON CONFLICT(telegram_id) DO UPDATE
+        SET username=EXCLUDED.username,full_name=EXCLUDED.full_name""",
+        tg.id, tg.username, tg.full_name, "owner" if tg.id in OWNERS else "user")
+        if ref and ref != tg.id:
+            await c.execute("""INSERT INTO referrals(invited_id,inviter_id)
+            VALUES($1,$2) ON CONFLICT(invited_id) DO NOTHING""", tg.id, ref)
 
-async def premium_decor(count=1):
-    """Pick random owner-configured Telegram custom emoji IDs for message decoration."""
+async def role(uid):
+    if uid in OWNERS:
+        return "owner"
+    async with pool.acquire() as c:
+        return await c.fetchval("SELECT role FROM users WHERE telegram_id=$1", uid) or "user"
+
+async def manager(uid):
+    return await role(uid) in {"owner", "deputy", "admin"}
+
+async def reviewer(uid):
+    return await role(uid) in {"owner", "deputy", "admin", "buyer"}
+
+async def setting(key, default=""):
+    async with pool.acquire() as c:
+        return await c.fetchval("SELECT value FROM app_settings WHERE key=$1", key) or default
+
+async def set_setting(key, value, actor):
+    async with pool.acquire() as c:
+        await c.execute("""INSERT INTO app_settings(key,value,updated_by) VALUES($1,$2,$3)
+        ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_by=EXCLUDED.updated_by,updated_at=NOW()""", key, value, actor)
+        await audit(c, actor, "setting_changed", key, value)
+
+async def decoration(n=1):
     try:
         async with pool.acquire() as c:
-            ids=await c.fetch("SELECT custom_emoji_id FROM button_settings WHERE custom_emoji_id IS NOT NULL AND custom_emoji_id <> ''")
-        ids=[str(x['custom_emoji_id']) for x in ids if str(x['custom_emoji_id']).isdigit()]
-        if ids:
-            return " ".join(f'<tg-emoji emoji-id="{html.escape(random.choice(ids))}">✨</tg-emoji>' for _ in range(count))
+            ids = await c.fetch("SELECT custom_emoji_id FROM button_settings WHERE custom_emoji_id ~ '^[0-9]+$'")
+        choices = [x["custom_emoji_id"] for x in ids]
+        if choices:
+            return " ".join(f'<tg-emoji emoji-id="{html.escape(random.choice(choices))}">✨</tg-emoji>' for _ in range(n))
     except Exception:
         pass
-    return "✨" * count
+    return "✨" * n
 
-def menu(config=None):
-    b=InlineKeyboardBuilder(); config=config or {}
-    symbols={"whatsapp":"🟢","vk":"🔵","max":"🟣"}
-    for key,label in SERVICES.items():
-        row=config.get(key); title=(row['label'] if row else f"Сдать {label}")
-        b.button(text=f"{symbols[key]}  {title.upper()}",callback_data=f"submit:{key}")
-    b.button(text="👤 МОЙ ПРОФИЛЬ",callback_data="profile")
-    if NEWS_URL.startswith("https://t.me/"): b.button(text="📰 НОВОСТИ",url=NEWS_URL)
-    else: b.button(text="📰 НОВОСТИ",callback_data="news")
-    # Balanced compact grid: 2 services, 2 services/profile, news full width.
-    b.adjust(2,2,1); return b.as_markup()
-def request_actions(rid):
-    b=InlineKeyboardBuilder(); b.button(text="✅ Принять",callback_data=f"claim:{rid}"); b.button(text="⏭ Пропустить",callback_data=f"skip:{rid}"); b.adjust(2); return b.as_markup()
+def home_keyboard():
+    b = InlineKeyboardBuilder()
+    b.button(text="🚀 НАЧАТЬ РАБОТУ", callback_data="work:start")
+    b.button(text="👤 МОЙ ПРОФИЛЬ", callback_data="profile")
+    if NEWS_URL.startswith("https://t.me/"):
+        b.button(text="📰 НОВОСТИ", url=NEWS_URL)
+    b.adjust(1, 2)
+    return b.as_markup()
 
-async def ensure_user(tg):
-    async with pool.acquire() as c:
-        await c.execute("""INSERT INTO users(telegram_id,username,full_name,role) VALUES($1,$2,$3,$4)
-        ON CONFLICT(telegram_id) DO UPDATE SET username=EXCLUDED.username,full_name=EXCLUDED.full_name""",
-        tg.id,tg.username,tg.full_name,"owner" if tg.id in OWNERS else "user")
-async def get_role(uid):
-    if uid in OWNERS: return "owner"
-    async with pool.acquire() as c: return await c.fetchval("SELECT role FROM users WHERE telegram_id=$1",uid) or "user"
-async def permitted(uid): return await get_role(uid) in {"owner","deputy","admin","buyer"}
-async def can_manage(uid): return await get_role(uid) in {"owner","deputy","admin"}
-async def log_event(c,rid,actor,event_name,details=None):
-    await c.execute("INSERT INTO number_events(request_id,actor_id,event,details) VALUES($1,$2,$3,$4)",rid,actor,event_name,details)
+def work_keyboard():
+    b = InlineKeyboardBuilder()
+    b.button(text="📨 СДАТЬ ОТЧЁТ", callback_data="task:new")
+    b.button(text="💸 ВЫПЛАТЫ", callback_data="payout:info")
+    b.button(text="👤 ПРОФИЛЬ", callback_data="profile")
+    b.button(text="🔗 ПРИГЛАСИТЬ ДРУГА", callback_data="referral")
+    b.adjust(2, 2)
+    return b.as_markup()
+
+def task_actions(task_id):
+    b = InlineKeyboardBuilder()
+    b.button(text="✅ Взять на проверку", callback_data=f"task:claim:{task_id}")
+    b.button(text="⏭ Пропустить", callback_data=f"task:skip:{task_id}")
+    b.adjust(2)
+    return b.as_markup()
 
 @dp.message(CommandStart())
-async def start(m:Message):
-    await ensure_user(m.from_user); cfg=await button_config()
-    caption=(f"{await premium_decor(3)}\n"
-    "<b><i>♛ WORK TEAM LAFENIX</i></b>\n"
-    "<i>Добро пожаловать в рабочее пространство проекта.</i>\n\n"
-    "Здесь вы можете оформить заявку на учёт номера <b>WhatsApp · VK · MAX</b>, "
-    "открыть личный профиль и читать новости проекта.\n\n"
-    f"{await premium_decor(2)} <b><i>Выберите нужный раздел ниже.</i></b>\n\n"
-    "<i>Принимаются только номера, которыми вы владеете или вправе распоряжаться. "
-    "SMS-коды, OTP и пароли не запрашиваются.</i>")
-    photo=Path(__file__).resolve().parent.parent/"assets"/"logo.png"
+async def start(m: Message):
+    ref = None
+    parts = (m.text or "").split(maxsplit=1)
+    if len(parts) == 2 and parts[1].startswith("ref") and parts[1][3:].isdigit():
+        ref = int(parts[1][3:])
+    await ensure_user(m.from_user, ref)
+    caption = (f"{await decoration(3)}\n<b><i>♛ WORK TEAM LAFENIX</i></b>\n"
+               "<i>Рабочее пространство проекта</i>\n\n"
+               "Выполняйте задания, отправляйте отчёты и следите за балансом.\n\n"
+               f"{await decoration(2)} <b>Нажмите, чтобы начать.</b>")
+    photo = Path(__file__).resolve().parent.parent / "assets" / "logo.png"
     if photo.exists():
-        await m.answer_photo(FSInputFile(photo),caption=caption,reply_markup=menu(cfg),parse_mode="HTML")
+        await m.answer_photo(FSInputFile(photo), caption=caption, reply_markup=home_keyboard(), parse_mode="HTML")
     else:
-        await m.answer(caption,reply_markup=menu(cfg),parse_mode="HTML")
+        await m.answer(caption, reply_markup=home_keyboard(), parse_mode="HTML")
 
-@dp.callback_query(F.data.startswith("submit:"))
-async def choose_service(q:CallbackQuery):
-    await ensure_user(q.from_user); service=q.data.split(":",1)[1]
-    if service not in SERVICES: return await q.answer("Неизвестная услуга",show_alert=True)
-    await q.message.answer(f"<b>Заявка · {SERVICES[service]}</b>\nОтправьте номер командой:\n<code>/phone_{service} +79991234567</code>\n\n<i>Только собственный номер или номер с явным разрешением владельца. Коды подтверждения не нужны.</i>",parse_mode="HTML")
+@dp.callback_query(F.data == "work:start")
+async def begin_work(q: CallbackQuery):
+    await ensure_user(q.from_user)
+    if await setting("work_status", "off") != "on":
+        await q.answer("Сейчас задания недоступны. Бот работает ПН–ПТ.", show_alert=True)
+        return
+    await q.message.answer("<b>РАБОЧЕЕ МЕНЮ</b>\nВыберите нужный раздел:", reply_markup=work_keyboard(), parse_mode="HTML")
     await q.answer()
-@dp.callback_query(F.data=="news")
-async def news(q:CallbackQuery): await q.answer("Новостной канал пока не настроен.",show_alert=True)
 
-@dp.message(F.text.regexp(r"^/phone_(whatsapp|vk|max)"))
-async def phone(m:Message):
-    await ensure_user(m.from_user); match=re.fullmatch(r"/phone_(whatsapp|vk|max)\s+(\+\d{10,15})",(m.text or "").strip())
-    if not match: return await m.answer("Формат: /phone_whatsapp +79991234567")
-    service,number=match.groups(); kb=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="☑️ Подтверждаю владение / разрешение",callback_data=f"consent:{service}:{number}")]])
-    await m.answer(f"<b>Заявка: {SERVICES[service]} · {html.escape(number)}</b>\nПодтвердите, что номер принадлежит вам или владелец явно разрешил его использование. Не отправляйте коды доступа.",reply_markup=kb,parse_mode="HTML")
+@dp.callback_query(F.data == "task:new")
+async def new_task(q: CallbackQuery):
+    if await setting("work_status", "off") != "on":
+        await q.answer("Приём заданий сейчас закрыт.", show_alert=True)
+        return
+    await q.message.answer("Отправьте одним сообщением отчёт: название задания и описание выполненной работы. Не отправляйте пароли, коды подтверждения или доступы.")
+    await q.answer()
 
-@dp.callback_query(F.data.startswith("consent:"))
-async def consent(q:CallbackQuery):
-    await ensure_user(q.from_user); _,service,number=q.data.split(":",2)
-    if service not in SERVICES or not re.fullmatch(r"\+\d{10,15}",number): return await q.answer("Некорректная заявка",show_alert=True)
+@dp.message(F.text & ~F.text.startswith("/"))
+async def submit_task(m: Message):
+    if await setting("work_status", "off") != "on":
+        return
+    if len((m.text or "").strip()) < 10:
+        return
+    await ensure_user(m.from_user)
+    report = (m.text or "").strip()[:4000]
     async with pool.acquire() as c:
-        r=await c.fetchrow("INSERT INTO number_requests(user_id,service,phone,ownership_confirmed) VALUES($1,$2,$3,TRUE) RETURNING id",q.from_user.id,service,number)
-        await log_event(c,r['id'],q.from_user.id,"submitted","Submitter confirmed ownership/permission")
-        await c.execute("INSERT INTO audit_log(actor_id,action,target_id) VALUES($1,'request_submitted',$2)",q.from_user.id,str(r['id']))
-    await q.message.edit_text(f"✅ Заявка №{r['id']} добавлена в очередь."); await q.answer("Готово")
+        row = await c.fetchrow("INSERT INTO task_submissions(user_id,title,report) VALUES($1,$2,$3) RETURNING id",
+                               m.from_user.id, "Отчёт пользователя", report)
+        await audit(c, m.from_user.id, "task_submitted", row["id"])
+    await m.answer(f"✅ Отчёт №{row['id']} отправлен на проверку.")
 
-@dp.callback_query(F.data=="profile")
-async def profile(q:CallbackQuery):
+@dp.callback_query(F.data == "profile")
+async def profile(q: CallbackQuery):
     await ensure_user(q.from_user)
     async with pool.acquire() as c:
-        u=await c.fetchrow("SELECT * FROM users WHERE telegram_id=$1",q.from_user.id)
-        stats=await c.fetchrow("SELECT COUNT(*) total,COUNT(*) FILTER(WHERE status='completed') completed FROM number_requests WHERE user_id=$1",q.from_user.id)
-        by=await c.fetch("SELECT service,COUNT(*) n FROM number_requests WHERE user_id=$1 GROUP BY service",q.from_user.id)
-        hours=await c.fetchrow("SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (COALESCE(finished_at,NOW())-claimed_at))/3600),0) h FROM number_requests WHERE user_id=$1 AND claimed_at IS NOT NULL",q.from_user.id)
-    role={'owner':'Владелец','deputy':'Заместитель','admin':'Администратор','buyer':'Скупщик','user':'Пользователь'}.get(u['role'],u['role'])
-    lines=[f"{await premium_decor(2)} <b>ПРОФИЛЬ WORK TEAM LAFENIX</b>",f"🆔 ID: <code>{q.from_user.id}</code>",f"🎭 Роль: <b>{role}</b>",f"💰 Баланс: <b>{u['balance_cents']/100:.2f}</b>",f"📅 С нами с: {u['joined_at']:%d.%m.%Y}",f"📦 Всего заявок: <b>{stats['total']}</b>",f"✅ Завершено: <b>{stats['completed']}</b>",f"⏱ Учтённое время обработки: <b>{hours['h']:.1f} ч.</b>","<b>По ресурсам:</b>"]
-    lines += [f"• {SERVICES[x['service']]}: {x['n']}" for x in by] or ["Пока нет заявок."]
-    await q.message.answer("\n".join(lines),parse_mode="HTML"); await q.answer()
+        u = await c.fetchrow("SELECT * FROM users WHERE telegram_id=$1", q.from_user.id)
+        stats = await c.fetchrow("""SELECT COUNT(*) total,
+        COUNT(*) FILTER(WHERE status='completed') completed,
+        COALESCE(SUM(reward_cents) FILTER(WHERE status='completed'),0) earned
+        FROM task_submissions WHERE user_id=$1""", q.from_user.id)
+        ref_count = await c.fetchval("SELECT COUNT(*) FROM referrals WHERE inviter_id=$1", q.from_user.id)
+        paid = await c.fetchval("SELECT COALESCE(SUM(amount_cents),0) FROM payout_requests WHERE user_id=$1 AND status='paid'", q.from_user.id)
+    text = (f"{await decoration(2)} <b>МОЙ ПРОФИЛЬ</b>\n"
+            f"🆔 ID: <code>{q.from_user.id}</code>\n"
+            f"🎭 Роль: <b>{ROLES.get(u['role'], u['role'])}</b>\n"
+            f"💰 Баланс: <b>{u['balance_cents']/100:.2f}</b>\n"
+            f"📈 Начислено: <b>{stats['earned']/100:.2f}</b>\n"
+            f"💸 Выплачено: <b>{paid/100:.2f}</b>\n"
+            f"📨 Отчётов: <b>{stats['total']}</b> · выполнено: <b>{stats['completed']}</b>\n"
+            f"👥 Приглашено: <b>{ref_count}</b>")
+    await q.message.answer(text, parse_mode="HTML")
+    await q.answer()
+
+@dp.callback_query(F.data == "referral")
+async def referral(q: CallbackQuery):
+    me = await q.bot.get_me()
+    await q.message.answer(f"Ваша ссылка для приглашения:\n<code>https://t.me/{me.username}?start=ref{q.from_user.id}</code>\n"
+                           "Бонус 10% начисляется только с вознаграждения за подтверждённые задания приглашённого.", parse_mode="HTML")
+    await q.answer()
+
+@dp.callback_query(F.data == "payout:info")
+async def payout_info(q: CallbackQuery):
+    status = await setting("payout_status", "closed")
+    if status != "open":
+        await q.answer("Сейчас оформление недоступно. Вывод открыт каждый день с 22:00 до 23:00.", show_alert=True)
+    else:
+        await q.message.answer("Вывод доступен. Отправьте /withdraw СУММА, например /withdraw 10")
+        await q.answer()
+
+@dp.message(Command("withdraw"))
+async def withdraw(m: Message):
+    if await setting("payout_status", "closed") != "open":
+        return await m.answer("Сейчас оформление недоступно. Вывод открыт каждый день с 22:00 до 23:00.")
+    p = (m.text or "").split()
+    if len(p) != 2:
+        return await m.answer("Формат: /withdraw СУММА")
+    try:
+        cents = round(float(p[1].replace(",", ".")) * 100)
+    except ValueError:
+        return await m.answer("Укажите корректную сумму.")
+    if cents <= 0:
+        return await m.answer("Сумма должна быть больше нуля.")
+    async with pool.acquire() as c:
+        async with c.transaction():
+            balance = await c.fetchval("SELECT balance_cents FROM users WHERE telegram_id=$1 FOR UPDATE", m.from_user.id)
+            if balance is None or cents > balance:
+                return await m.answer("Недостаточно средств на балансе.")
+            await c.execute("UPDATE users SET balance_cents=balance_cents-$1 WHERE telegram_id=$2", cents, m.from_user.id)
+            row = await c.fetchrow("INSERT INTO payout_requests(user_id,amount_cents) VALUES($1,$2) RETURNING id", m.from_user.id, cents)
+            await audit(c, m.from_user.id, "payout_requested", row["id"], str(cents))
+    await m.answer(f"💸 Заявка на выплату №{row['id']} создана. Сумма: {cents/100:.2f}")
 
 @dp.message(Command("queue"))
-async def queue(m:Message):
-    await ensure_user(m.from_user)
-    if not await permitted(m.from_user.id): return await m.answer("Нет доступа.")
-    async with pool.acquire() as c: rows=await c.fetch("SELECT id,service,phone,created_at FROM number_requests WHERE status='pending' ORDER BY created_at LIMIT 25")
-    if not rows: return await m.answer("📭 Очередь пуста.")
-    for r in rows: await m.answer(f"{await premium_decor(1)} <b>Заявка №{r['id']}</b> · {SERVICES[r['service']]} · <code>{html.escape(r['phone'])}</code>",reply_markup=request_actions(r['id']),parse_mode="HTML")
-@dp.callback_query(F.data.startswith("claim:"))
-async def claim(q:CallbackQuery):
-    await ensure_user(q.from_user)
-    if not await permitted(q.from_user.id): return await q.answer("Нет доступа",show_alert=True)
-    rid=int(q.data.split(":")[1])
+async def queue(m: Message):
+    if not await reviewer(m.from_user.id):
+        return await m.answer("Нет доступа.")
     async with pool.acquire() as c:
-        r=await c.fetchrow("UPDATE number_requests SET status='claimed',buyer_id=$2,claimed_at=NOW(),expires_at=NOW()+INTERVAL '5 minutes' WHERE id=$1 AND status='pending' RETURNING id,user_id",rid,q.from_user.id)
-        if not r: return await q.answer("Заявка уже недоступна",show_alert=True)
-        await log_event(c,rid,q.from_user.id,"claimed","Five-minute processing window")
-        await c.execute("INSERT INTO audit_log(actor_id,action,target_id) VALUES($1,'request_claimed',$2)",q.from_user.id,str(rid))
-    await q.message.edit_reply_markup(reply_markup=None); await q.message.answer(f"Заявка №{rid} закреплена за вами на 5 минут. Завершить: <code>/done {rid}</code> или пропустить: <code>/skip {rid}</code>",parse_mode="HTML"); await q.answer("Принято")
-@dp.callback_query(F.data.startswith("skip:"))
-async def skip(q:CallbackQuery):
-    await ensure_user(q.from_user)
-    if not await permitted(q.from_user.id): return await q.answer("Нет доступа",show_alert=True)
-    rid=int(q.data.split(":")[1])
+        rows = await c.fetch("SELECT id,user_id,title,report,created_at FROM task_submissions WHERE status='pending' ORDER BY created_at LIMIT 20")
+    if not rows:
+        return await m.answer("📭 Очередь отчётов пуста.")
+    for r in rows:
+        await m.answer(f"<b>Отчёт №{r['id']}</b> · пользователь <code>{r['user_id']}</code>\n{html.escape(r['report'][:2500])}",
+                        reply_markup=task_actions(r["id"]), parse_mode="HTML")
+
+@dp.callback_query(F.data.startswith("task:claim:"))
+async def claim_task(q: CallbackQuery):
+    if not await reviewer(q.from_user.id):
+        return await q.answer("Нет доступа", show_alert=True)
+    tid = int(q.data.rsplit(":", 1)[1])
     async with pool.acquire() as c:
-        r=await c.fetchrow("UPDATE number_requests SET status='skipped',buyer_id=$2,finished_at=NOW() WHERE id=$1 AND status='pending' RETURNING id",rid,q.from_user.id)
-        if r: await log_event(c,rid,q.from_user.id,"skipped")
-    await q.answer("Пропущено" if r else "Заявка уже недоступна",show_alert=not bool(r))
-@dp.message(Command("done"))
-async def done(m:Message):
-    if not await permitted(m.from_user.id): return await m.answer("Нет доступа.")
-    p=(m.text or "").split()
-    if len(p)!=2 or not p[1].isdigit(): return await m.answer("Формат: /done ID")
-    rid=int(p[1])
+        r = await c.fetchrow("""UPDATE task_submissions SET status='claimed',reviewer_id=$2,claimed_at=NOW()
+        WHERE id=$1 AND status='pending' RETURNING id""", tid, q.from_user.id)
+        if r:
+            await audit(c, q.from_user.id, "task_claimed", tid)
+    if not r:
+        return await q.answer("Отчёт уже взят или недоступен.", show_alert=True)
+    await q.message.edit_reply_markup(reply_markup=None)
+    await q.message.answer(f"Отчёт №{tid} закреплён за вами. Для подтверждения: /approve {tid} СУММА. Для отказа: /reject {tid}")
+    await q.answer("Взято на проверку")
+
+@dp.callback_query(F.data.startswith("task:skip:"))
+async def skip_task(q: CallbackQuery):
+    if not await reviewer(q.from_user.id):
+        return await q.answer("Нет доступа", show_alert=True)
+    tid = int(q.data.rsplit(":", 1)[1])
+    await q.answer("Пропущено. Отчёт остаётся в общей очереди.")
+
+@dp.message(Command("approve"))
+async def approve(m: Message):
+    if not await reviewer(m.from_user.id):
+        return await m.answer("Нет доступа.")
+    p = (m.text or "").split()
+    if len(p) != 3 or not p[1].isdigit():
+        return await m.answer("Формат: /approve ID СУММА")
+    tid = int(p[1])
+    try:
+        reward = round(float(p[2].replace(",", ".")) * 100)
+    except ValueError:
+        return await m.answer("Некорректная сумма.")
+    if reward < 0:
+        return await m.answer("Сумма не может быть отрицательной.")
     async with pool.acquire() as c:
-        r=await c.fetchrow("UPDATE number_requests SET status='completed',finished_at=NOW() WHERE id=$1 AND buyer_id=$2 AND status='claimed' RETURNING id",rid,m.from_user.id)
-        if not r: return await m.answer("Заявка не найдена или не закреплена за вами.")
-        await log_event(c,rid,m.from_user.id,"completed")
-    await m.answer(f"✅ Заявка №{rid} завершена.")
-@dp.message(Command("skip"))
-async def skip_claimed(m:Message):
-    if not await permitted(m.from_user.id): return await m.answer("Нет доступа.")
-    p=(m.text or "").split()
-    if len(p)!=2 or not p[1].isdigit(): return await m.answer("Формат: /skip ID")
-    rid=int(p[1])
+        async with c.transaction():
+            task = await c.fetchrow("""UPDATE task_submissions SET status='completed',finished_at=NOW(),
+            work_minutes=GREATEST(0,COALESCE(EXTRACT(EPOCH FROM (NOW()-created_at)/60,0)::int,0)),
+            reward_cents=$2,reviewer_id=$3 WHERE id=$1 AND status='claimed' AND reviewer_id=$3 RETURNING user_id""",
+            tid, reward, m.from_user.id)
+            if not task:
+                return await m.answer("Отчёт не найден или не закреплён за вами.")
+            uid = task["user_id"]
+            await c.execute("UPDATE users SET balance_cents=balance_cents+$1 WHERE telegram_id=$2", reward, uid)
+            ref = await c.fetchval("SELECT inviter_id FROM referrals WHERE invited_id=$1", uid)
+            if ref and reward:
+                bonus = reward // 10
+                await c.execute("UPDATE users SET balance_cents=balance_cents+$1 WHERE telegram_id=$2", bonus, ref)
+                await c.execute("INSERT INTO audit_log(actor_id,action,target_id,details) VALUES($1,'referral_bonus',$2,$3)", m.from_user.id, str(ref), f"task={tid};cents={bonus}")
+            await audit(c, m.from_user.id, "task_approved", tid, f"reward_cents={reward}")
+    await m.answer(f"✅ Отчёт №{tid} подтверждён. Начислено {reward/100:.2f}.")
+    try:
+        await m.bot.send_message(uid, f"✅ Ваш отчёт №{tid} подтверждён. Начислено: {reward/100:.2f}.")
+    except Exception:
+        pass
+
+@dp.message(Command("reject"))
+async def reject(m: Message):
+    if not await reviewer(m.from_user.id):
+        return await m.answer("Нет доступа.")
+    p = (m.text or "").split()
+    if len(p) != 2 or not p[1].isdigit():
+        return await m.answer("Формат: /reject ID")
     async with pool.acquire() as c:
-        r=await c.fetchrow("UPDATE number_requests SET status='skipped',buyer_id=NULL,finished_at=NOW() WHERE id=$1 AND buyer_id=$2 AND status='claimed' RETURNING id",rid,m.from_user.id)
-        if r: await log_event(c,rid,m.from_user.id,"buyer_skipped")
-    await m.answer("⏭ Заявка пропущена." if r else "Заявка не найдена или не закреплена за вами.")
+        r = await c.fetchrow("""UPDATE task_submissions SET status='rejected',finished_at=NOW(),reviewer_id=$2
+        WHERE id=$1 AND status='claimed' AND reviewer_id=$2 RETURNING user_id""", int(p[1]), m.from_user.id)
+        if r:
+            await audit(c, m.from_user.id, "task_rejected", p[1])
+    await m.answer("Отчёт отклонён." if r else "Отчёт не найден или не закреплён за вами.")
+
+@dp.message(Command("work"))
+async def work_status(m: Message):
+    if not await manager(m.from_user.id):
+        return await m.answer("Нет доступа.")
+    p = (m.text or "").split()
+    if len(p) != 2 or p[1] not in {"on", "off"}:
+        return await m.answer("Формат: /work on или /work off")
+    await set_setting("work_status", p[1], m.from_user.id)
+    await m.answer("🟢 WORK — приём отчётов открыт." if p[1] == "on" else "🔴 NOT WORK — приём отчётов закрыт.")
+
+@dp.message(Command("payouts"))
+async def payout_status(m: Message):
+    if not await manager(m.from_user.id):
+        return await m.answer("Нет доступа.")
+    p = (m.text or "").split()
+    if len(p) != 2 or p[1] not in {"on", "off"}:
+        return await m.answer("Формат: /payouts on или /payouts off")
+    await set_setting("payout_status", "open" if p[1] == "on" else "closed", m.from_user.id)
+    await m.answer("Оформление выплат открыто." if p[1] == "on" else "Оформление выплат закрыто.")
 
 @dp.message(Command("role"))
-async def set_role(m:Message):
-    if m.from_user.id not in OWNERS: return await m.answer("Только владельцы могут менять роли.")
-    p=(m.text or "").split()
-    if len(p)!=3 or not p[1].isdigit() or p[2] not in {"deputy","admin","buyer","user"}: return await m.answer("Формат: /role TELEGRAM_ID deputy|admin|buyer|user")
-    target,role=int(p[1]),p[2]
+async def set_role(m: Message):
+    if m.from_user.id not in OWNERS:
+        return await m.answer("Только владельцы могут менять роли.")
+    p = (m.text or "").split()
+    if len(p) != 3 or not p[1].isdigit() or p[2] not in {"deputy", "admin", "buyer", "user"}:
+        return await m.answer("Формат: /role TELEGRAM_ID deputy|admin|buyer|user")
     async with pool.acquire() as c:
-        await c.execute("INSERT INTO users(telegram_id,role) VALUES($1,$2) ON CONFLICT(telegram_id) DO UPDATE SET role=$2",target,role)
-        await c.execute("INSERT INTO audit_log(actor_id,action,target_id,details) VALUES($1,'role_changed',$2,$3)",m.from_user.id,str(target),role)
-    await m.answer(f"Роль пользователя {target} изменена на {role}.")
-@dp.message(Command("emoji"))
-async def set_emoji(m:Message):
-    if not await can_manage(m.from_user.id): return await m.answer("Нет доступа.")
-    p=(m.text or "").split(maxsplit=2)
-    if len(p)!=3 or p[1] not in SERVICES or not p[2].isdigit(): return await m.answer("Формат: /emoji whatsapp|vk|max CUSTOM_EMOJI_ID\nID сохраняется для оформления подписей. Telegram не поддерживает premium custom emoji непосредственно внутри текста inline-кнопок.")
-    async with pool.acquire() as c:
-        await c.execute("UPDATE button_settings SET custom_emoji_id=$2,updated_by=$3,updated_at=NOW() WHERE key=$1",p[1],p[2],m.from_user.id)
-    await m.answer(f"{await premium_decor(2)} ID сохранён. Эмодзи теперь случайно используются в сообщениях и профиле. В inline-кнопках Telegram custom emoji не поддерживаются.",parse_mode="HTML")
-@dp.message(Command("history"))
-async def history(m:Message):
-    if not await permitted(m.from_user.id): return await m.answer("Нет доступа.")
-    async with pool.acquire() as c: rows=await c.fetch("SELECT id,service,phone,status,created_at FROM number_requests ORDER BY id DESC LIMIT 15")
-    if not rows: return await m.answer("История пока пуста.")
-    await m.answer("<b>Последние заявки</b>\n"+"\n".join(f"№{r['id']} · {SERVICES[r['service']]} · {html.escape(r['phone'])} · {r['status']}" for r in rows),parse_mode="HTML")
-
-async def expire_claims():
-    while True:
-        try:
-            async with pool.acquire() as c:
-                rows=await c.fetch("UPDATE number_requests SET status='expired',buyer_id=NULL,finished_at=NOW() WHERE status='claimed' AND expires_at<NOW() RETURNING id,user_id")
-                for r in rows: await log_event(c,r['id'],r['user_id'],"claim_expired","Automatically expired after five minutes")
-        except Exception as e: print("expiry worker error:",repr(e))
-        await asyncio.sleep(15)
+        await c.execute("""INSERT INTO users(telegram_id,role) VALUES($1,$2)
+        ON CONFLICT(telegram_id) DO UPDATE SET role=$2""", int(p[1]), p[2])
+        await audit(c, m.from_user.id, "role_changed", p[1], p[2])
+    await m.answer("Роль обновлена.")
 
 @dp.message(Command("admin"))
-async def admin_panel(m:Message):
-    await ensure_user(m.from_user)
-    if not await can_manage(m.from_user.id): return await m.answer("⛔ Нет доступа к панели управления.")
-    kb=InlineKeyboardBuilder()
-    kb.button(text="📊 Статистика",callback_data="adm:stats")
-    kb.button(text="👥 Пользователи",callback_data="adm:users")
-    kb.button(text="📥 Очередь заявок",callback_data="adm:queue")
-    kb.button(text="🧾 Последние действия",callback_data="adm:audit")
-    kb.button(text="🎨 Настройка кнопок",callback_data="adm:buttons")
-    kb.adjust(2)
-    await m.answer(f"{await premium_decor(3)}\n<b>ПАНЕЛЬ УПРАВЛЕНИЯ · LAFENIX</b>\n<i>Управление проектом и контроль работы</i>",reply_markup=kb.as_markup(),parse_mode="HTML")
-@dp.callback_query(F.data.startswith("adm:"))
-async def admin_actions(q:CallbackQuery):
-    if not await can_manage(q.from_user.id): return await q.answer("Нет доступа",show_alert=True)
-    action=q.data.split(":")[1]
+async def admin(m: Message):
+    if not await manager(m.from_user.id):
+        return await m.answer("Нет доступа.")
     async with pool.acquire() as c:
-        if action=="stats":
-            r=await c.fetchrow("""SELECT (SELECT COUNT(*) FROM users) users,
-            (SELECT COUNT(*) FROM number_requests) requests,
-            (SELECT COUNT(*) FROM number_requests WHERE status='pending') pending,
-            (SELECT COUNT(*) FROM number_requests WHERE status='completed') completed,
-            (SELECT COALESCE(SUM(balance_cents),0) FROM users) balance""")
-            msg=(f"<b>📊 СТАТИСТИКА ПРОЕКТА</b>\n👥 Пользователи: <b>{r['users']}</b>\n📦 Заявки: <b>{r['requests']}</b>\n🕓 В очереди: <b>{r['pending']}</b>\n✅ Завершено: <b>{r['completed']}</b>\n💰 Балансы пользователей: <b>{r['balance']/100:.2f}</b>")
-        elif action=="users":
-            rows=await c.fetch("SELECT telegram_id,COALESCE(username,full_name,'—') label,role,balance_cents FROM users ORDER BY joined_at DESC LIMIT 15")
-            msg="<b>👥 ПОСЛЕДНИЕ ПОЛЬЗОВАТЕЛИ</b>\n"+("\n".join(f"• <code>{r['telegram_id']}</code> · {html.escape(r['label'])} · {r['role']} · {r['balance_cents']/100:.2f}" for r in rows) or "Пользователей пока нет.")
-            msg+="\n\nНазначение роли: <code>/role ID deputy|admin|buyer|user</code> (только владелец)."
-        elif action=="queue":
-            rows=await c.fetch("SELECT id,service,phone,status FROM number_requests WHERE status IN ('pending','claimed') ORDER BY created_at LIMIT 20")
-            msg="<b>📥 АКТИВНЫЕ ЗАЯВКИ</b>\n"+("\n".join(f"№{r['id']} · {SERVICES[r['service']]} · <code>{html.escape(r['phone'])}</code> · {r['status']}" for r in rows) or "Активных заявок нет.")
-        elif action=="audit":
-            rows=await c.fetch("SELECT actor_id,action,target_id,created_at FROM audit_log ORDER BY id DESC LIMIT 15")
-            msg="<b>🧾 ЖУРНАЛ ДЕЙСТВИЙ</b>\n"+("\n".join(f"{r['created_at']:%d.%m %H:%M} · {r['action']} · {r['actor_id']} → {r['target_id'] or '—'}" for r in rows) or "Записей пока нет.")
-        elif action=="buttons":
-            rows=await c.fetch("SELECT key,label,custom_emoji_id FROM button_settings ORDER BY key")
-            msg="<b>🎨 ОФОРМЛЕНИЕ КНОПОК</b>\n"+("\n".join(f"• {r['key']}: <b>{html.escape(r['label'])}</b> · custom emoji: {'задан' if r['custom_emoji_id'] else 'не задан'}" for r in rows))
-            msg+="\n\nИзменить ID: <code>/emoji whatsapp ID</code>, <code>/emoji vk ID</code>, <code>/emoji max ID</code>."
-        else: return await q.answer()
-    await q.message.answer(f"{await premium_decor(1)}\n{msg}",parse_mode="HTML")
-    await q.answer()
-@dp.message(Command("balance"))
-async def balance_adjust(m:Message):
-    if m.from_user.id not in OWNERS: return await m.answer("Только владельцы могут изменять баланс.")
-    p=(m.text or "").split()
-    if len(p)!=3 or not p[1].isdigit(): return await m.answer("Формат: /balance TELEGRAM_ID сумма_со_знаком\nНапример: /balance 123456789 +150.00")
-    try: cents=round(float(p[2].replace(",","."))*100)
-    except ValueError: return await m.answer("Некорректная сумма.")
-    async with pool.acquire() as c:
-        r=await c.execute("UPDATE users SET balance_cents=balance_cents+$2 WHERE telegram_id=$1",int(p[1]),cents)
-        if r.endswith("0"): return await m.answer("Пользователь не найден.")
-        await c.execute("INSERT INTO audit_log(actor_id,action,target_id,details) VALUES($1,'balance_adjusted',$2,$3)",m.from_user.id,p[1],str(cents))
-    await m.answer("💰 Баланс обновлён.")
+        stats = await c.fetchrow("""SELECT COUNT(*) total,
+        COUNT(*) FILTER(WHERE status='pending') pending,
+        COUNT(*) FILTER(WHERE status='completed') completed,
+        COALESCE(SUM(reward_cents),0) rewards FROM task_submissions""")
+        users = await c.fetchval("SELECT COUNT(*) FROM users")
+        audit_rows = await c.fetch("SELECT actor_id,action,target_id,created_at FROM audit_log ORDER BY id DESC LIMIT 10")
+    log = "\n".join(f"{x['created_at']:%d.%m %H:%M} · {x['actor_id']} · {x['action']} · {x['target_id'] or '—'}" for x in audit_rows)
+    await m.answer(f"<b>♛ OWNER CONTROL</b>\n👥 Пользователи: {users}\n📨 Отчёты: {stats['total']}\n⏳ Ожидают: {stats['pending']}\n✅ Подтверждены: {stats['completed']}\n💰 Начислено: {stats['rewards']/100:.2f}\n\n<b>Последние действия:</b>\n{html.escape(log or 'Нет записей')}\n\nКоманды: /work on|off · /payouts on|off · /queue", parse_mode="HTML")
 
 async def main():
     global pool
-    if not TOKEN or not DATABASE_URL: raise RuntimeError("Set BOT_TOKEN and DATABASE_URL in Render environment variables.")
-    pool=await asyncpg.create_pool(DATABASE_URL,min_size=1,max_size=5)
-    schema=Path(__file__).resolve().parent.parent/"schema.sql"
+    if not TOKEN or not DATABASE_URL:
+        raise RuntimeError("Set BOT_TOKEN and DATABASE_URL in Render environment variables.")
+    pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=5)
+    schema = Path(__file__).resolve().parent.parent / "schema.sql"
     async with pool.acquire() as c:
         await c.execute(schema.read_text(encoding="utf-8"))
-        for owner in OWNERS: await c.execute("INSERT INTO users(telegram_id,role,full_name) VALUES($1,'owner','Owner') ON CONFLICT(telegram_id) DO UPDATE SET role='owner'",owner)
-    bot=Bot(TOKEN); asyncio.create_task(expire_claims())
-    # Render Web Service health listener; Telegram updates still use polling.
+        for owner in OWNERS:
+            await c.execute("""INSERT INTO users(telegram_id,role,full_name) VALUES($1,'owner','Owner')
+            ON CONFLICT(telegram_id) DO UPDATE SET role='owner'""", owner)
+    bot = Bot(TOKEN)
     async def health(request):
-        return web.json_response({"status":"ok","service":"WORK team LaFenix"})
-    app=web.Application()
-    app.router.add_get("/",health)
-    app.router.add_get("/healthz",health)
-    runner=web.AppRunner(app)
+        return web.json_response({"status": "ok", "service": "WORK team LaFenix"})
+    app = web.Application()
+    app.router.add_get("/", health)
+    app.router.add_get("/healthz", health)
+    runner = web.AppRunner(app)
     await runner.setup()
-    site=web.TCPSite(runner,"0.0.0.0",int(os.getenv("PORT","10000")))
+    site = web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", "10000")))
     await site.start()
     try:
         await dp.start_polling(bot)
@@ -278,4 +360,6 @@ async def main():
         await runner.cleanup()
         await pool.close()
         await bot.session.close()
-if __name__=="__main__": asyncio.run(main())
+
+if __name__ == "__main__":
+    asyncio.run(main())
