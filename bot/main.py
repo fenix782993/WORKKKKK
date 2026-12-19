@@ -79,7 +79,7 @@ def home_keyboard():
 
 def work_keyboard():
     b = InlineKeyboardBuilder()
-    b.button(text="📨 СДАТЬ ОТЧЁТ", callback_data="task:new")
+    b.button(text="📤 СДАТЬ ВЦ", callback_data="task:new")
     b.button(text="💸 ВЫПЛАТЫ", callback_data="payout:info")
     b.button(text="👤 ПРОФИЛЬ", callback_data="profile")
     b.button(text="🔗 ПРИГЛАСИТЬ ДРУГА", callback_data="referral")
