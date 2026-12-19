@@ -81,10 +81,10 @@ def home_keyboard():
 
 def work_keyboard():
     b = InlineKeyboardBuilder()
-    b.button(text="📤 СДАТЬ ЗАДАНИЕ", callback_data="task:new")
-    b.button(text="💸 ВЫПЛАТЫ", callback_data="payout:info")
-    b.button(text="👤 ПРОФИЛЬ", callback_data="profile")
-    b.button(text="🔗 ПРИГЛАСИТЬ ДРУГА", callback_data="referral")
+    b.button(text="✦ СДАТЬ ЗАДАНИЕ ✦", callback_data="task:new")
+    b.button(text="✦ ВЫПЛАТЫ ✦", callback_data="payout:info")
+    b.button(text="✦ МОЙ ПРОФИЛЬ ✦", callback_data="profile")
+    b.button(text="✦ ПРИГЛАСИТЬ ДРУГА ✦", callback_data="referral")
     b.adjust(2, 2)
     return b.as_markup()
 
@@ -127,7 +127,7 @@ async def begin_work(q: CallbackQuery):
     if await setting("work_status", "off") != "on":
         await q.answer("Сейчас задания недоступны. Бот работает ПН–ПТ.", show_alert=True)
         return
-    await q.message.answer("<b>РАБОЧЕЕ МЕНЮ</b>\nВыберите нужный раздел:", reply_markup=work_keyboard(), parse_mode="HTML")
+    await q.message.answer("<b><i>✦ РАБОЧЕЕ МЕНЮ ✦</i></b>\n━━━━━━━━━━━━━━━━━━\n<i>Выберите нужный раздел:</i>", reply_markup=work_keyboard(), parse_mode="HTML")
     await q.answer()
 
 @dp.callback_query(F.data == "task:new")
@@ -192,15 +192,25 @@ async def profile(q: CallbackQuery):
         FROM task_submissions WHERE user_id=$1""", q.from_user.id)
         ref_count = await c.fetchval("SELECT COUNT(*) FROM referrals WHERE inviter_id=$1", q.from_user.id)
         paid = await c.fetchval("SELECT COALESCE(SUM(amount_cents),0) FROM payout_requests WHERE user_id=$1 AND status='paid'", q.from_user.id)
-    text = (f"{await decoration(2)} <b>МОЙ ПРОФИЛЬ</b>\n"
-            f"🆔 ID: <code>{q.from_user.id}</code>\n"
-            f"🎭 Роль: <b>{ROLES.get(u['role'], u['role'])}</b>\n"
-            f"💰 Баланс: <b>{u['balance_cents']/100:.2f}</b>\n"
-            f"📈 Начислено: <b>{stats['earned']/100:.2f}</b>\n"
-            f"💸 Выплачено: <b>{paid/100:.2f}</b>\n"
-            f"📨 Отчётов: <b>{stats['total']}</b> · выполнено: <b>{stats['completed']}</b>\n"
-            f"👥 Приглашено: <b>{ref_count}</b>")
-    await q.message.answer(text, parse_mode="HTML")
+    text = (f"<b><i>✦ МОЙ ПРОФИЛЬ ✦</i></b>\n"
+            f"━━━━━━━━━━━━━━━━━━\n"
+            f"🆔 <b>ID:</b> <code>{q.from_user.id}</code>\n"
+            f"🎭 <b>Роль:</b> <i>{html.escape(ROLES.get(u['role'], u['role']))}</i>\n"
+            f"💰 <b>Баланс:</b> <i>{u['balance_cents']/100:.2f}</i>\n"
+            f"📈 <b>Начислено:</b> <i>{stats['earned']/100:.2f}</i>\n"
+            f"💸 <b>Выплачено:</b> <i>{paid/100:.2f}</i>\n"
+            f"📨 <b>Заданий:</b> <i>{stats['total']}</i> · <b>выполнено:</b> <i>{stats['completed']}</i>\n"
+            f"👥 <b>Приглашено:</b> <i>{ref_count}</i>\n"
+            f"━━━━━━━━━━━━━━━━━━")
+    try:
+        await q.message.answer(text, parse_mode="HTML")
+    except Exception:
+        plain = (f"✦ МОЙ ПРОФИЛЬ ✦\n━━━━━━━━━━━━━━━━━━\n"
+                 f"ID: {q.from_user.id}\nРоль: {ROLES.get(u['role'], u['role'])}\n"
+                 f"Баланс: {u['balance_cents']/100:.2f}\nНачислено: {stats['earned']/100:.2f}\n"
+                 f"Выплачено: {paid/100:.2f}\nЗаданий: {stats['total']} · выполнено: {stats['completed']}\n"
+                 f"Приглашено: {ref_count}\n━━━━━━━━━━━━━━━━━━")
+        await q.message.answer(plain)
     await q.answer()
 
 @dp.callback_query(F.data == "referral")
