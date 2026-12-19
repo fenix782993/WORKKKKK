@@ -253,7 +253,7 @@ async def approve(m: Message):
     async with pool.acquire() as c:
         async with c.transaction():
             task = await c.fetchrow("""UPDATE task_submissions SET status='completed',finished_at=NOW(),
-            work_minutes=GREATEST(0,COALESCE(EXTRACT(EPOCH FROM (NOW()-created_at)/60,0)::int,0)),
+            work_minutes=GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (NOW()-created_at))/60)::int),
             reward_cents=$2,reviewer_id=$3 WHERE id=$1 AND status='claimed' AND reviewer_id=$3 RETURNING user_id""",
             tid, reward, m.from_user.id)
             if not task:
