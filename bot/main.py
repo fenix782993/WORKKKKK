@@ -20,6 +20,8 @@ NEWS_URL = os.getenv("NEWS_CHANNEL_URL", "")
 dp = Dispatcher()
 pool = None
 EMOJI_SETUP = {}
+TASK_DRAFTS = {}
+PROOF_UPLOADS = {}
 ROLES = {"owner": "Владелец", "deputy": "Заместитель", "admin": "Администратор", "buyer": "Проверяющий", "user": "Пользователь"}
 
 async def audit(c, actor, action, target=None, details=None):
@@ -79,7 +81,7 @@ def home_keyboard():
 
 def work_keyboard():
     b = InlineKeyboardBuilder()
-    b.button(text="📤 СДАТЬ ВЦ", callback_data="task:new")
+    b.button(text="📤 СДАТЬ ЗАДАНИЕ", callback_data="task:new")
     b.button(text="💸 ВЫПЛАТЫ", callback_data="payout:info")
     b.button(text="👤 ПРОФИЛЬ", callback_data="profile")
     b.button(text="🔗 ПРИГЛАСИТЬ ДРУГА", callback_data="referral")
@@ -88,9 +90,16 @@ def work_keyboard():
 
 def task_actions(task_id):
     b = InlineKeyboardBuilder()
-    b.button(text="✅ Взять на проверку", callback_data=f"task:claim:{task_id}")
-    b.button(text="⏭ Пропустить", callback_data=f"task:skip:{task_id}")
+    b.button(text="✅ ВЗЯТЬ", callback_data=f"task:claim:{task_id}")
+    b.button(text="⏭ СКИП", callback_data=f"task:skip:{task_id}")
     b.adjust(2)
+    return b.as_markup()
+
+def proof_review_keyboard(task_id):
+    b = InlineKeyboardBuilder()
+    b.button(text="✅ ПРИНЯТЬ РЕЗУЛЬТАТ", callback_data=f"proof:accept:{task_id}")
+    b.button(text="❌ ОТКЛОНИТЬ", callback_data=f"proof:reject:{task_id}")
+    b.adjust(1)
     return b.as_markup()
 
 @dp.message(CommandStart())
@@ -126,27 +135,51 @@ async def new_task(q: CallbackQuery):
     if await setting("work_status", "off") != "on":
         await q.answer("Приём заданий сейчас закрыт.", show_alert=True)
         return
-    async with pool.acquire() as db:
-        await db.execute("INSERT INTO work_sessions(user_id,started_at) VALUES($1,NOW()) ON CONFLICT(user_id) DO UPDATE SET started_at=NOW()", q.from_user.id)
-    await q.message.answer("Отправьте одним сообщением отчёт: название задания и описание выполненной работы. Не отправляйте пароли, коды подтверждения или доступы.")
+    TASK_DRAFTS[q.from_user.id] = "awaiting_text"
+    await q.message.answer("Опишите задание и что требуется выполнить одним сообщением. Не отправляйте номера телефонов, пароли или коды подтверждения.")
     await q.answer()
 
 @dp.message(F.text & ~F.text.startswith("/"))
 async def submit_task(m: Message):
-    if await setting("work_status", "off") != "on":
+    if TASK_DRAFTS.get(m.from_user.id) != "awaiting_text":
         return
-    if len((m.text or "").strip()) < 10:
-        return
-    await ensure_user(m.from_user)
     report = (m.text or "").strip()[:4000]
+    if len(report) < 10:
+        return await m.answer("Опишите задание подробнее (минимум 10 символов).")
+    TASK_DRAFTS[m.from_user.id] = report
+    b = InlineKeyboardBuilder()
+    b.button(text="✅ ПОДТВЕРДИТЬ ОТПРАВКУ", callback_data="task:confirm")
+    b.button(text="✏️ ИЗМЕНИТЬ", callback_data="task:edit")
+    b.button(text="❌ ОТМЕНА", callback_data="task:cancel")
+    b.adjust(1)
+    await m.answer(f"<b>Проверьте заявку:</b>\\n{html.escape(report)}\\n\\nОтправить её проверяющим?", reply_markup=b.as_markup(), parse_mode="HTML")
+
+@dp.callback_query(F.data == "task:edit")
+async def task_edit(q: CallbackQuery):
+    if q.from_user.id not in TASK_DRAFTS:
+        return await q.answer("Черновик не найден", show_alert=True)
+    TASK_DRAFTS[q.from_user.id] = "awaiting_text"
+    await q.message.answer("Отправьте исправленное описание задания.")
+    await q.answer()
+
+@dp.callback_query(F.data == "task:cancel")
+async def task_cancel(q: CallbackQuery):
+    TASK_DRAFTS.pop(q.from_user.id, None)
+    await q.message.answer("Отправка отменена.", reply_markup=work_keyboard())
+    await q.answer()
+
+@dp.callback_query(F.data == "task:confirm")
+async def task_confirm(q: CallbackQuery):
+    report = TASK_DRAFTS.get(q.from_user.id)
+    if not report or report == "awaiting_text":
+        return await q.answer("Черновик не найден. Начните отправку заново.", show_alert=True)
+    await ensure_user(q.from_user)
     async with pool.acquire() as c:
-        active = await c.fetchval("DELETE FROM work_sessions WHERE user_id=$1 RETURNING user_id", m.from_user.id)
-        if not active:
-            return
-        row = await c.fetchrow("INSERT INTO task_submissions(user_id,title,report) VALUES($1,$2,$3) RETURNING id",
-                               m.from_user.id, "Отчёт пользователя", report)
-        await audit(c, m.from_user.id, "task_submitted", row["id"])
-    await m.answer(f"✅ Отчёт №{row['id']} отправлен на проверку.")
+        row = await c.fetchrow("INSERT INTO task_submissions(user_id,title,report) VALUES($1,$2,$3) RETURNING id", q.from_user.id, "Задание пользователя", report)
+        await audit(c, q.from_user.id, "task_submitted", row["id"])
+    TASK_DRAFTS.pop(q.from_user.id, None)
+    await q.message.answer(f"✅ Заявка №{row['id']} отправлена. Ожидайте, пока проверяющий возьмёт её в работу.")
+    await q.answer("Заявка отправлена")
 
 @dp.callback_query(F.data == "profile")
 async def profile(q: CallbackQuery):
@@ -234,8 +267,51 @@ async def claim_task(q: CallbackQuery):
     if not r:
         return await q.answer("Отчёт уже взят или недоступен.", show_alert=True)
     await q.message.edit_reply_markup(reply_markup=None)
-    await q.message.answer(f"Отчёт №{tid} закреплён за вами. Для подтверждения: /approve {tid} СУММА. Для отказа: /reject {tid}")
-    await q.answer("Взято на проверку")
+    async with pool.acquire() as db:
+        user_id = await db.fetchval("SELECT user_id FROM task_submissions WHERE id=$1", tid)
+    try:
+        await q.bot.send_message(user_id, f"Ваше задание №{tid} взял проверяющий. Когда выполните работу, отправьте сюда скриншот результата.")
+    except Exception:
+        pass
+    await q.message.answer(f"Задание №{tid} закреплено за вами. Ожидайте скриншот результата от пользователя.")
+    await q.answer("Взято в работу")
+
+@dp.message(F.photo)
+async def receive_task_proof(m: Message):
+    async with pool.acquire() as db:
+        task = await db.fetchrow("SELECT id,reviewer_id FROM task_submissions WHERE user_id=$1 AND status='claimed' ORDER BY claimed_at DESC LIMIT 1", m.from_user.id)
+        if not task:
+            return
+        file_id = m.photo[-1].file_id
+        await db.execute("ALTER TABLE task_submissions ADD COLUMN IF NOT EXISTS proof_file_id TEXT")
+        await db.execute("UPDATE task_submissions SET proof_file_id=$1 WHERE id=$2", file_id, task["id"])
+        await audit(db, m.from_user.id, "task_proof_uploaded", task["id"])
+    try:
+        await m.bot.send_photo(task["reviewer_id"], file_id, caption=f"📷 Скриншот результата по заданию №{task['id']}\\nПользователь: {m.from_user.id}", reply_markup=proof_review_keyboard(task["id"]))
+    except Exception:
+        await m.answer("Скриншот сохранён, но не удалось уведомить проверяющего. Он увидит его при следующей проверке.")
+        return
+    await m.answer("✅ Скриншот отправлен проверяющему. Ожидайте решения.")
+
+@dp.callback_query(F.data.startswith("proof:"))
+async def review_task_proof(q: CallbackQuery):
+    if not await reviewer(q.from_user.id):
+        return await q.answer("Нет доступа", show_alert=True)
+    _, action, task_id = q.data.split(":")
+    tid = int(task_id)
+    status = "completed" if action == "accept" else "rejected"
+    async with pool.acquire() as db:
+        task = await db.fetchrow("UPDATE task_submissions SET status=$1,finished_at=NOW(),reviewer_id=$2 WHERE id=$3 AND status='claimed' AND reviewer_id=$2 RETURNING user_id", status, q.from_user.id, tid)
+        if task:
+            await audit(db, q.from_user.id, "task_proof_"+action, tid)
+    if not task:
+        return await q.answer("Заявка уже обработана или не закреплена за вами.", show_alert=True)
+    try:
+        await q.bot.send_message(task["user_id"], "✅ Результат принят." if action == "accept" else "❌ Результат отклонён. Свяжитесь с проверяющим для уточнения.")
+    except Exception:
+        pass
+    await q.message.edit_reply_markup(reply_markup=None)
+    await q.answer("Результат принят" if action == "accept" else "Отклонено", show_alert=True)
 
 @dp.callback_query(F.data.startswith("task:skip:"))
 async def skip_task(q: CallbackQuery):
