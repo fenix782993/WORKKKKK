@@ -47,3 +47,8 @@ CREATE TABLE IF NOT EXISTS audit_log (
 INSERT INTO button_settings(key,label) VALUES
  ('whatsapp','Сдать WhatsApp'),('vk','Сдать VK'),('max','Сдать MAX')
 ON CONFLICT(key) DO NOTHING;
+
+CREATE INDEX IF NOT EXISTS idx_requests_status_created ON number_requests(status,created_at);
+CREATE INDEX IF NOT EXISTS idx_requests_user ON number_requests(user_id,created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_events_request ON number_events(request_id,created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at DESC);

@@ -192,6 +192,61 @@ async def expire_claims():
                 for r in rows: await log_event(c,r['id'],r['user_id'],"claim_expired","Automatically expired after five minutes")
         except Exception as e: print("expiry worker error:",repr(e))
         await asyncio.sleep(15)
+
+@dp.message(Command("admin"))
+async def admin_panel(m:Message):
+    await ensure_user(m.from_user)
+    if not await can_manage(m.from_user.id): return await m.answer("⛔ Нет доступа к панели управления.")
+    kb=InlineKeyboardBuilder()
+    kb.button(text="📊 Статистика",callback_data="adm:stats")
+    kb.button(text="👥 Пользователи",callback_data="adm:users")
+    kb.button(text="📥 Очередь заявок",callback_data="adm:queue")
+    kb.button(text="🧾 Последние действия",callback_data="adm:audit")
+    kb.button(text="🎨 Настройка кнопок",callback_data="adm:buttons")
+    kb.adjust(2)
+    await m.answer(f"{await premium_decor(3)}\n<b>ПАНЕЛЬ УПРАВЛЕНИЯ · LAFENIX</b>\n<i>Управление проектом и контроль работы</i>",reply_markup=kb.as_markup(),parse_mode="HTML")
+@dp.callback_query(F.data.startswith("adm:"))
+async def admin_actions(q:CallbackQuery):
+    if not await can_manage(q.from_user.id): return await q.answer("Нет доступа",show_alert=True)
+    action=q.data.split(":")[1]
+    async with pool.acquire() as c:
+        if action=="stats":
+            r=await c.fetchrow("""SELECT (SELECT COUNT(*) FROM users) users,
+            (SELECT COUNT(*) FROM number_requests) requests,
+            (SELECT COUNT(*) FROM number_requests WHERE status='pending') pending,
+            (SELECT COUNT(*) FROM number_requests WHERE status='completed') completed,
+            (SELECT COALESCE(SUM(balance_cents),0) FROM users) balance""")
+            msg=(f"<b>📊 СТАТИСТИКА ПРОЕКТА</b>\n👥 Пользователи: <b>{r['users']}</b>\n📦 Заявки: <b>{r['requests']}</b>\n🕓 В очереди: <b>{r['pending']}</b>\n✅ Завершено: <b>{r['completed']}</b>\n💰 Балансы пользователей: <b>{r['balance']/100:.2f}</b>")
+        elif action=="users":
+            rows=await c.fetch("SELECT telegram_id,COALESCE(username,full_name,'—') label,role,balance_cents FROM users ORDER BY joined_at DESC LIMIT 15")
+            msg="<b>👥 ПОСЛЕДНИЕ ПОЛЬЗОВАТЕЛИ</b>\n"+("\n".join(f"• <code>{r['telegram_id']}</code> · {html.escape(r['label'])} · {r['role']} · {r['balance_cents']/100:.2f}" for r in rows) or "Пользователей пока нет.")
+            msg+="\n\nНазначение роли: <code>/role ID deputy|admin|buyer|user</code> (только владелец)."
+        elif action=="queue":
+            rows=await c.fetch("SELECT id,service,phone,status FROM number_requests WHERE status IN ('pending','claimed') ORDER BY created_at LIMIT 20")
+            msg="<b>📥 АКТИВНЫЕ ЗАЯВКИ</b>\n"+("\n".join(f"№{r['id']} · {SERVICES[r['service']]} · <code>{html.escape(r['phone'])}</code> · {r['status']}" for r in rows) or "Активных заявок нет.")
+        elif action=="audit":
+            rows=await c.fetch("SELECT actor_id,action,target_id,created_at FROM audit_log ORDER BY id DESC LIMIT 15")
+            msg="<b>🧾 ЖУРНАЛ ДЕЙСТВИЙ</b>\n"+("\n".join(f"{r['created_at']:%d.%m %H:%M} · {r['action']} · {r['actor_id']} → {r['target_id'] or '—'}" for r in rows) or "Записей пока нет.")
+        elif action=="buttons":
+            rows=await c.fetch("SELECT key,label,custom_emoji_id FROM button_settings ORDER BY key")
+            msg="<b>🎨 ОФОРМЛЕНИЕ КНОПОК</b>\n"+("\n".join(f"• {r['key']}: <b>{html.escape(r['label'])}</b> · custom emoji: {'задан' if r['custom_emoji_id'] else 'не задан'}" for r in rows))
+            msg+="\n\nИзменить ID: <code>/emoji whatsapp ID</code>, <code>/emoji vk ID</code>, <code>/emoji max ID</code>."
+        else: return await q.answer()
+    await q.message.answer(f"{await premium_decor(1)}\n{msg}",parse_mode="HTML")
+    await q.answer()
+@dp.message(Command("balance"))
+async def balance_adjust(m:Message):
+    if m.from_user.id not in OWNERS: return await m.answer("Только владельцы могут изменять баланс.")
+    p=(m.text or "").split()
+    if len(p)!=3 or not p[1].isdigit(): return await m.answer("Формат: /balance TELEGRAM_ID сумма_со_знаком\nНапример: /balance 123456789 +150.00")
+    try: cents=round(float(p[2].replace(",","."))*100)
+    except ValueError: return await m.answer("Некорректная сумма.")
+    async with pool.acquire() as c:
+        r=await c.execute("UPDATE users SET balance_cents=balance_cents+$2 WHERE telegram_id=$1",int(p[1]),cents)
+        if r.endswith("0"): return await m.answer("Пользователь не найден.")
+        await c.execute("INSERT INTO audit_log(actor_id,action,target_id,details) VALUES($1,'balance_adjusted',$2,$3)",m.from_user.id,p[1],str(cents))
+    await m.answer("💰 Баланс обновлён.")
+
 async def main():
     global pool
     if not TOKEN or not DATABASE_URL: raise RuntimeError("Set BOT_TOKEN and DATABASE_URL in Render environment variables.")
