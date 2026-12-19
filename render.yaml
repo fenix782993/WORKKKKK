@@ -1,0 +1,14 @@
+services:
+  - type: worker
+    name: work-team-lafenix-bot
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python bot/main.py
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: NEWS_CHANNEL_URL
+        sync: false
