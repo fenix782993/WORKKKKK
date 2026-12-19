@@ -86,6 +86,8 @@ CREATE TABLE IF NOT EXISTS task_submissions (
  claimed_at TIMESTAMPTZ,
  finished_at TIMESTAMPTZ,
  work_minutes INTEGER NOT NULL DEFAULT 0,
+ outcome_note TEXT,
+ proof_file_id TEXT,
  reward_cents BIGINT NOT NULL DEFAULT 0,
  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
