@@ -399,7 +399,9 @@ async def admin_toggle_work(q: CallbackQuery):
     value="off" if await setting("work_status","off")=="on" else "on"
     await set_setting("work_status",value,q.from_user.id)
     await q.answer("Приём работы открыт" if value=="on" else "Приём работы закрыт",show_alert=True)
-    await admin_home(q)
+    work=await setting("work_status","off")
+    payouts=await setting("payout_status","closed")
+    await q.message.answer(f"<b>⚙️ ПАНЕЛЬ УПРАВЛЕНИЯ</b>\\nПриём работы: <b>{'ОТКРЫТ' if work=='on' else 'ЗАКРЫТ'}</b>\\nВыплаты: <b>{'ОТКРЫТЫ' if payouts=='open' else 'ЗАКРЫТЫ'}</b>",reply_markup=admin_keyboard(),parse_mode="HTML")
 
 @dp.callback_query(F.data == "admin:toggle_payout")
 async def admin_toggle_payout(q: CallbackQuery):
@@ -408,7 +410,9 @@ async def admin_toggle_payout(q: CallbackQuery):
     value="closed" if await setting("payout_status","closed")=="open" else "open"
     await set_setting("payout_status",value,q.from_user.id)
     await q.answer("Выплаты открыты" if value=="open" else "Выплаты закрыты",show_alert=True)
-    await admin_home(q)
+    work=await setting("work_status","off")
+    payouts=await setting("payout_status","closed")
+    await q.message.answer(f"<b>⚙️ ПАНЕЛЬ УПРАВЛЕНИЯ</b>\\nПриём работы: <b>{'ОТКРЫТ' if work=='on' else 'ЗАКРЫТ'}</b>\\nВыплаты: <b>{'ОТКРЫТЫ' if payouts=='open' else 'ЗАКРЫТЫ'}</b>",reply_markup=admin_keyboard(),parse_mode="HTML")
 
 @dp.callback_query(F.data == "admin:stats")
 async def admin_stats(q: CallbackQuery):
