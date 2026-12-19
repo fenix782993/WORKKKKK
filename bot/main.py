@@ -1,4 +1,5 @@
 import asyncio, os, re, html, random
+from aiohttp import web
 from pathlib import Path
 import asyncpg
 from aiogram import Bot, Dispatcher, F
@@ -256,6 +257,20 @@ async def main():
         await c.execute(schema.read_text(encoding="utf-8"))
         for owner in OWNERS: await c.execute("INSERT INTO users(telegram_id,role,full_name) VALUES($1,'owner','Owner') ON CONFLICT(telegram_id) DO UPDATE SET role='owner'",owner)
     bot=Bot(TOKEN); asyncio.create_task(expire_claims())
-    try: await dp.start_polling(bot)
-    finally: await pool.close(); await bot.session.close()
+    # Render Web Service health listener; Telegram updates still use polling.
+    async def health(request):
+        return web.json_response({"status":"ok","service":"WORK team LaFenix"})
+    app=web.Application()
+    app.router.add_get("/",health)
+    app.router.add_get("/healthz",health)
+    runner=web.AppRunner(app)
+    await runner.setup()
+    site=web.TCPSite(runner,"0.0.0.0",int(os.getenv("PORT","10000")))
+    await site.start()
+    try:
+        await dp.start_polling(bot)
+    finally:
+        await runner.cleanup()
+        await pool.close()
+        await bot.session.close()
 if __name__=="__main__": asyncio.run(main())
