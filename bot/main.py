@@ -345,6 +345,11 @@ async def main():
     schema = Path(__file__).resolve().parent.parent / "schema.sql"
     async with pool.acquire() as c:
         await c.execute(schema.read_text(encoding="utf-8"))
+        # Open the work menu by default for today's launch; managers can still close it with /work off.
+        await c.execute("""
+            INSERT INTO app_settings(key,value) VALUES('work_status','on')
+            ON CONFLICT(key) DO UPDATE SET value='on',updated_at=NOW()
+        """)
         for owner in OWNERS:
             await c.execute("""INSERT INTO users(telegram_id,role,full_name) VALUES($1,'owner','Owner')
             ON CONFLICT(telegram_id) DO UPDATE SET role='owner'""", owner)
