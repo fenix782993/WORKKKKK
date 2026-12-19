@@ -52,3 +52,52 @@ CREATE INDEX IF NOT EXISTS idx_requests_status_created ON number_requests(status
 CREATE INDEX IF NOT EXISTS idx_requests_user ON number_requests(user_id,created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_events_request ON number_events(request_id,created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at DESC);
+
+
+-- Safe task-workflow, referral and payout-request tables.
+CREATE TABLE IF NOT EXISTS app_settings (
+ key TEXT PRIMARY KEY,
+ value TEXT NOT NULL,
+ updated_by BIGINT REFERENCES users(telegram_id),
+ updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+INSERT INTO app_settings(key,value) VALUES
+ ('work_status','off'),
+ ('payout_status','closed'),
+ ('payout_window','22:00–23:00'),
+ ('default_rate_cents','350'),
+ ('rate_minutes','10')
+ON CONFLICT(key) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS referrals (
+ invited_id BIGINT PRIMARY KEY REFERENCES users(telegram_id) ON DELETE CASCADE,
+ inviter_id BIGINT NOT NULL REFERENCES users(telegram_id) ON DELETE CASCADE,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ CHECK(invited_id <> inviter_id)
+);
+CREATE TABLE IF NOT EXISTS task_submissions (
+ id BIGSERIAL PRIMARY KEY,
+ user_id BIGINT NOT NULL REFERENCES users(telegram_id),
+ title TEXT NOT NULL,
+ report TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','claimed','completed','rejected','expired')),
+ reviewer_id BIGINT REFERENCES users(telegram_id),
+ started_at TIMESTAMPTZ,
+ claimed_at TIMESTAMPTZ,
+ finished_at TIMESTAMPTZ,
+ work_minutes INTEGER NOT NULL DEFAULT 0,
+ reward_cents BIGINT NOT NULL DEFAULT 0,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS payout_requests (
+ id BIGSERIAL PRIMARY KEY,
+ user_id BIGINT NOT NULL REFERENCES users(telegram_id),
+ amount_cents BIGINT NOT NULL CHECK(amount_cents > 0),
+ status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','paid','rejected')),
+ created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ processed_at TIMESTAMPTZ,
+ processed_by BIGINT REFERENCES users(telegram_id),
+ note TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_task_submissions_status ON task_submissions(status,created_at);
+CREATE INDEX IF NOT EXISTS idx_payout_requests_status ON payout_requests(status,created_at);
