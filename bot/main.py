@@ -123,6 +123,8 @@ async def new_task(q: CallbackQuery):
     if await setting("work_status", "off") != "on":
         await q.answer("Приём заданий сейчас закрыт.", show_alert=True)
         return
+    async with pool.acquire() as db:
+        await db.execute("INSERT INTO work_sessions(user_id,started_at) VALUES($1,NOW()) ON CONFLICT(user_id) DO UPDATE SET started_at=NOW()", q.from_user.id)
     await q.message.answer("Отправьте одним сообщением отчёт: название задания и описание выполненной работы. Не отправляйте пароли, коды подтверждения или доступы.")
     await q.answer()
 
@@ -135,6 +137,9 @@ async def submit_task(m: Message):
     await ensure_user(m.from_user)
     report = (m.text or "").strip()[:4000]
     async with pool.acquire() as c:
+        active = await c.fetchval("DELETE FROM work_sessions WHERE user_id=$1 RETURNING user_id", m.from_user.id)
+        if not active:
+            return
         row = await c.fetchrow("INSERT INTO task_submissions(user_id,title,report) VALUES($1,$2,$3) RETURNING id",
                                m.from_user.id, "Отчёт пользователя", report)
         await audit(c, m.from_user.id, "task_submitted", row["id"])
