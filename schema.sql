@@ -62,7 +62,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 INSERT INTO app_settings(key,value) VALUES
- ('work_status','off'),
+ ('work_status','on'),
  ('payout_status','closed'),
  ('payout_window','22:00–23:00'),
  ('default_rate_cents','350'),
