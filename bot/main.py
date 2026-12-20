@@ -73,24 +73,26 @@ async def decoration(n=1):
 
 def home_keyboard():
     b = InlineKeyboardBuilder()
-    b.button(text="📤 ПОДАТЬ ЗАЯВКУ", callback_data="work:start")
+    b.button(text="📤 СДАТЬ РАБОТУ", callback_data="work:start")
     b.button(text="📋 МОИ ЗАЯВКИ", callback_data="task:history")
     b.button(text="👤 ПРОФИЛЬ", callback_data="profile")
+    b.button(text="💸 ВЫВЕСТИ", callback_data="payout:info")
+    b.button(text="🧾 МОИ ВЫПЛАТЫ", callback_data="payout:history")
+    b.button(text="👥 ПРИГЛАСИТЬ ДРУГА", callback_data="referral")
     if NEWS_URL.startswith("https://t.me/"):
         b.button(text="📰 НОВОСТИ", url=NEWS_URL)
-    b.adjust(1, 2, 1)
+    b.adjust(1, 2, 2, 2)
     return b.as_markup()
 
 def work_keyboard():
     b = InlineKeyboardBuilder()
-    b.button(text="📤 ПОДАТЬ ЗАЯВКУ", callback_data="task:new")
+    b.button(text="📤 СДАТЬ РАБОТУ", callback_data="task:new")
     b.button(text="📋 МОИ ЗАЯВКИ", callback_data="task:history")
     b.button(text="👤 ПРОФИЛЬ", callback_data="profile")
-    b.button(text="💸 ВЫВОД СРЕДСТВ", callback_data="payout:info")
-    b.button(text="🧾 ИСТОРИЯ ВЫПЛАТ", callback_data="payout:history")
-    b.button(text="👥 ПРИГЛАСИТЬ ДРУГА", callback_data="referral")
+    b.button(text="💸 ВЫВЕСТИ", callback_data="payout:info")
+    b.button(text="🧾 МОИ ВЫПЛАТЫ", callback_data="payout:history")
     b.button(text="🏠 ГЛАВНОЕ МЕНЮ", callback_data="home:show")
-    b.adjust(1, 2, 2, 2)
+    b.adjust(1, 2, 2, 1)
     return b.as_markup()
 
 def task_actions(task_id):
@@ -117,12 +119,21 @@ async def start(m: Message):
     kb = home_keyboard()
     if await manager(m.from_user.id):
         kb = admin_home_keyboard(kb)
+    async with pool.acquire() as db:
+        user = await db.fetchrow("SELECT balance_cents FROM users WHERE telegram_id=$1", m.from_user.id)
+        stats = await db.fetchrow("""SELECT COUNT(*) total,
+            COUNT(*) FILTER(WHERE status='pending') pending
+            FROM task_submissions WHERE user_id=$1""", m.from_user.id)
+    status = "🟢 Приём заявок открыт" if await setting("work_status", "off") == "on" else "🔴 Приём заявок закрыт"
     caption = (
-        "💚 <b>WEBFENIX</b> · ЛИЧНЫЙ КАБИНЕТ\n"
+        "💚 <b>Привет, WEBFENIX!</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        "Добро пожаловать! Здесь доступны ваш профиль, история заявок "
-        "и выплаты.\n\n"
-        "<i>Выберите нужный раздел ниже 👇</i>"
+        f"💰 Баланс: <b>{user['balance_cents']/100:.2f} USDT</b>\n"
+        f"📥 Ваших заявок: <b>{stats['total']}</b> · в очереди: <b>{stats['pending']}</b>\n"
+        f"📊 Всего заявок: <b>{stats['total']}</b>\n"
+        f"{status}\n"
+        "🕒 График приёма уточняется в объявлениях.\n\n"
+        "<i>Выберите действие 👇</i>"
     )
     banner = Path(__file__).resolve().parent.parent / "assets" / "logo.png"
     if banner.is_file():
@@ -130,19 +141,23 @@ async def start(m: Message):
     else:
         await m.answer(caption, reply_markup=kb, parse_mode="HTML")
 
-
 @dp.callback_query(F.data == "work:start")
 async def begin_work(q: CallbackQuery):
     await ensure_user(q.from_user)
     if await setting("work_status", "off") != "on":
-        await q.answer("Сейчас задания недоступны. Бот работает ПН–ПТ.", show_alert=True)
-        return
+        await q.message.answer(
+            "📤 <b>Сдать работу</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "🔴 Приём заявок временно закрыт. Попробуйте позже.",
+            reply_markup=home_keyboard(), parse_mode="HTML"
+        )
+        return await q.answer()
     await q.message.answer(
-        "<b>📋 РАБОЧИЙ КАБИНЕТ</b>\n"
+        "📤 <b>Сдать работу</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        "Здесь можно отправить новое задание, посмотреть историю, "
-        "проверить профиль и запросить выплату.\n\n"
-        "<i>Выберите действие:</i>",
+        "Опишите обычную выполненную работу. Не отправляйте телефонные номера, "
+        "коды подтверждения, пароли или данные для входа.\n\n"
+        "<i>Нажмите кнопку ниже, чтобы начать:</i>",
         reply_markup=work_keyboard(), parse_mode="HTML"
     )
     await q.answer()
@@ -232,21 +247,36 @@ async def task_history(q: CallbackQuery):
     async with pool.acquire() as db:
         rows = await db.fetch("""SELECT id,status,created_at,finished_at,work_minutes,outcome_note
             FROM task_submissions WHERE user_id=$1 ORDER BY created_at DESC LIMIT 15""", q.from_user.id)
+    labels = {"pending":"🟡 Ожидает","claimed":"🔵 В работе","completed":"🟢 Принята","rejected":"🔴 Отклонена","expired":"⚪ Завершена"}
     if not rows:
-        await q.message.answer("📋 История пока пуста.")
+        msg = (
+            "📋 <b>Мои заявки</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "<i>Заявок пока нет — здесь появится история после первой отправки.</i>"
+        )
     else:
-        labels = {"pending":"Ожидает","claimed":"В работе","completed":"Принята","rejected":"Отклонена","expired":"Сорвана"}
-        lines = ["<b>📋 МОЯ ИСТОРИЯ ЗАЯВОК</b>", "━━━━━━━━━━━━━━━━━━"]
-        for r in rows:
-            created = r["created_at"].strftime("%d.%m.%Y %H:%M")
-            ended = r["finished_at"].strftime("%d.%m.%Y %H:%M") if r["finished_at"] else "—"
-            lines.append(f"№{r['id']} · <b>{labels.get(r['status'], r['status'])}</b>\nСоздана: {created} · Завершена: {ended}")
-            if r["work_minutes"]:
-                lines.append(f"Время: {r['work_minutes']} мин.")
-            if r["outcome_note"]:
-                lines.append(f"Причина: {html.escape(r['outcome_note'][:250])}")
-            lines.append("────────────")
-        await q.message.answer("\n".join(lines), parse_mode="HTML")
+        lines = ["📋 <b>Мои заявки</b>", "━━━━━━━━━━━━━━━━━━━━"]
+        for row in rows:
+            created = row["created_at"].strftime("%d.%m.%Y · %H:%M")
+            lines.append(
+                f"🧾 <b>Заявка №{row['id']}</b>\n"
+                f"Статус: {labels.get(row['status'], row['status'])}\n"
+                f"Создана: {created}"
+            )
+            if row["finished_at"]:
+                lines.append(f"Завершена: {row['finished_at']:%d.%m.%Y · %H:%M}")
+            if row["work_minutes"]:
+                lines.append(f"Время: {row['work_minutes']} мин.")
+            if row["outcome_note"]:
+                lines.append(f"Комментарий: {html.escape(row['outcome_note'][:220])}")
+            lines.append("────────────────")
+        msg = "\n".join(lines)
+    b = InlineKeyboardBuilder()
+    b.button(text="📤 СДАТЬ ЕЩЁ", callback_data="work:start")
+    b.button(text="🔄 ОБНОВИТЬ", callback_data="task:history")
+    b.button(text="🏠 ГЛАВНОЕ МЕНЮ", callback_data="home:show")
+    b.adjust(2, 1)
+    await q.message.answer(msg, reply_markup=b.as_markup(), parse_mode="HTML")
     await q.answer()
 
 @dp.callback_query(F.data == "home:show")
@@ -254,18 +284,20 @@ async def show_home(q: CallbackQuery):
     await ensure_user(q.from_user)
     async with pool.acquire() as db:
         u = await db.fetchrow("SELECT balance_cents FROM users WHERE telegram_id=$1", q.from_user.id)
-        stats = await db.fetchrow("""SELECT COUNT(*) FILTER(WHERE status='pending') pending,
+        stats = await db.fetchrow("""SELECT COUNT(*) total,
+            COUNT(*) FILTER(WHERE status='pending') pending,
             COUNT(*) FILTER(WHERE status='completed') completed
             FROM task_submissions WHERE user_id=$1""", q.from_user.id)
     status = "🟢 Приём заявок открыт" if await setting("work_status", "off") == "on" else "🔴 Приём заявок закрыт"
     msg = (
-        "<b>💠 WORK TEAM · ЛИЧНЫЙ КАБИНЕТ</b>\n"
+        "💚 <b>WEBFENIX · Главное меню</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        f"💰 Баланс: <b>{u['balance_cents']/100:.2f}</b>\n"
-        f"⏳ Заявок в ожидании: <b>{stats['pending']}</b>\n"
-        f"✅ Завершено: <b>{stats['completed']}</b>\n"
+        f"💰 Баланс: <b>{u['balance_cents']/100:.2f} USDT</b>\n"
+        f"📥 Заявок в очереди: <b>{stats['pending']}</b>\n"
+        f"📊 Всего заявок: <b>{stats['total']}</b>\n"
+        f"✅ Принято: <b>{stats['completed']}</b>\n"
         f"{status}\n\n"
-        "<i>Выберите нужный раздел:</i>"
+        "<i>Выберите действие 👇</i>"
     )
     await q.message.answer(msg, reply_markup=home_keyboard(), parse_mode="HTML")
     await q.answer()
@@ -273,19 +305,26 @@ async def show_home(q: CallbackQuery):
 @dp.callback_query(F.data == "payout:history")
 async def payout_history(q: CallbackQuery):
     async with pool.acquire() as db:
-        rows = await db.fetch("""SELECT id,amount_cents,status,created_at,processed_at
+        rows = await db.fetch("""SELECT id,amount_cents,status,created_at,processed_at,note
             FROM payout_requests WHERE user_id=$1 ORDER BY created_at DESC LIMIT 15""", q.from_user.id)
+    labels = {"pending":"🟡 На рассмотрении","approved":"🔵 Одобрена","paid":"🟢 Выплачена","rejected":"🔴 Отклонена"}
     if not rows:
-        msg = "<b>🧾 ИСТОРИЯ ВЫПЛАТ</b>\n━━━━━━━━━━━━━━━━━━━━\n<i>Выплат пока не было.</i>"
+        msg = "🧾 <b>Мои выплаты</b>\n━━━━━━━━━━━━━━━━━━━━\n<i>Выплат пока не было.</i>"
     else:
-        labels = {"pending":"Ожидает рассмотрения","approved":"Одобрена","paid":"Выплачена","rejected":"Отклонена"}
-        lines = ["<b>🧾 ИСТОРИЯ ВЫПЛАТ</b>", "━━━━━━━━━━━━━━━━━━━━"]
+        lines = ["🧾 <b>Мои выплаты</b>", "━━━━━━━━━━━━━━━━━━━━"]
         for row in rows:
             lines.append(
-                f"№{row['id']} · <b>{labels.get(row['status'], row['status'])}</b>\n"
-                f"Сумма: {row['amount_cents']/100:.2f} · {row['created_at']:%d.%m.%Y %H:%M}"
+                f"💸 <b>Выплата №{row['id']}</b>\n"
+                f"Сумма: <b>{row['amount_cents']/100:.2f} USDT</b>\n"
+                f"Статус: {labels.get(row['status'], row['status'])}\n"
+                f"Дата: {row['created_at']:%d.%m.%Y · %H:%M}"
             )
-        msg = "\n\n".join(lines)
+            if row["processed_at"]:
+                lines.append(f"Обработана: {row['processed_at']:%d.%m.%Y · %H:%M}")
+            if row["note"]:
+                lines.append(f"Комментарий: {html.escape(row['note'][:200])}")
+            lines.append("────────────────")
+        msg = "\n".join(lines)
     b = InlineKeyboardBuilder()
     b.button(text="👤 ПРОФИЛЬ", callback_data="profile")
     b.button(text="🏠 ГЛАВНОЕ МЕНЮ", callback_data="home:show")
@@ -296,33 +335,35 @@ async def payout_history(q: CallbackQuery):
 @dp.callback_query(F.data == "profile")
 async def profile(q: CallbackQuery):
     await ensure_user(q.from_user)
-    async with pool.acquire() as c:
-        u = await c.fetchrow("SELECT * FROM users WHERE telegram_id=$1", q.from_user.id)
-        stats = await c.fetchrow("""SELECT COUNT(*) total,
-        COUNT(*) FILTER(WHERE status='completed') completed,
-        COALESCE(SUM(reward_cents) FILTER(WHERE status='completed'),0) earned
-        FROM task_submissions WHERE user_id=$1""", q.from_user.id)
-        ref_count = await c.fetchval("SELECT COUNT(*) FROM referrals WHERE inviter_id=$1", q.from_user.id)
-        paid = await c.fetchval("SELECT COALESCE(SUM(amount_cents),0) FROM payout_requests WHERE user_id=$1 AND status='paid'", q.from_user.id)
-    text = (f"<b><i>✦ МОЙ ПРОФИЛЬ ✦</i></b>\n"
-            f"━━━━━━━━━━━━━━━━━━\n"
-            f"🆔 <b>ID:</b> <code>{q.from_user.id}</code>\n"
-            f"🎭 <b>Роль:</b> <i>{html.escape(ROLES.get(u['role'], u['role']))}</i>\n"
-            f"💰 <b>Баланс:</b> <i>{u['balance_cents']/100:.2f}</i>\n"
-            f"📈 <b>Начислено:</b> <i>{stats['earned']/100:.2f}</i>\n"
-            f"💸 <b>Выплачено:</b> <i>{paid/100:.2f}</i>\n"
-            f"📨 <b>Заданий:</b> <i>{stats['total']}</i> · <b>выполнено:</b> <i>{stats['completed']}</i>\n"
-            f"👥 <b>Приглашено:</b> <i>{ref_count}</i>\n"
-            f"━━━━━━━━━━━━━━━━━━")
-    try:
-        await q.message.answer(text, parse_mode="HTML")
-    except Exception:
-        plain = (f"✦ МОЙ ПРОФИЛЬ ✦\n━━━━━━━━━━━━━━━━━━\n"
-                 f"ID: {q.from_user.id}\nРоль: {ROLES.get(u['role'], u['role'])}\n"
-                 f"Баланс: {u['balance_cents']/100:.2f}\nНачислено: {stats['earned']/100:.2f}\n"
-                 f"Выплачено: {paid/100:.2f}\nЗаданий: {stats['total']} · выполнено: {stats['completed']}\n"
-                 f"Приглашено: {ref_count}\n━━━━━━━━━━━━━━━━━━")
-        await q.message.answer(plain)
+    async with pool.acquire() as db:
+        u = await db.fetchrow("SELECT * FROM users WHERE telegram_id=$1", q.from_user.id)
+        stats = await db.fetchrow("""SELECT COUNT(*) total,
+            COUNT(*) FILTER(WHERE status='pending') pending,
+            COUNT(*) FILTER(WHERE status='completed') completed,
+            COALESCE(SUM(reward_cents) FILTER(WHERE status='completed'),0) earned
+            FROM task_submissions WHERE user_id=$1""", q.from_user.id)
+        ref_count = await db.fetchval("SELECT COUNT(*) FROM referrals WHERE inviter_id=$1", q.from_user.id)
+        paid = await db.fetchval("SELECT COALESCE(SUM(amount_cents),0) FROM payout_requests WHERE user_id=$1 AND status='paid'", q.from_user.id)
+    username = f"@{html.escape(q.from_user.username)}" if q.from_user.username else "не указан"
+    body = (
+        "👤 <b>Профиль</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"🏅 {username}\n"
+        f"🆔 ID: <code>{q.from_user.id}</code>\n\n"
+        f"💰 Баланс: <b>{u['balance_cents']/100:.2f} USDT</b>\n"
+        f"📈 Заработано: <b>{stats['earned']/100:.2f} USDT</b>\n"
+        f"💸 Выплачено: <b>{paid/100:.2f} USDT</b>\n\n"
+        f"📋 Всего заявок: <b>{stats['total']}</b>\n"
+        f"⏳ В очереди: <b>{stats['pending']}</b>\n"
+        f"✅ Принято: <b>{stats['completed']}</b>\n"
+        f"👥 Приглашено: <b>{ref_count}</b>"
+    )
+    b = InlineKeyboardBuilder()
+    b.button(text="💸 ВЫВЕСТИ", callback_data="payout:info")
+    b.button(text="🧾 МОИ ВЫПЛАТЫ", callback_data="payout:history")
+    b.button(text="🏠 ГЛАВНОЕ МЕНЮ", callback_data="home:show")
+    b.adjust(2, 1)
+    await q.message.answer(body, reply_markup=b.as_markup(), parse_mode="HTML")
     await q.answer()
 
 @dp.callback_query(F.data == "referral")
@@ -335,11 +376,25 @@ async def referral(q: CallbackQuery):
 @dp.callback_query(F.data == "payout:info")
 async def payout_info(q: CallbackQuery):
     status = await setting("payout_status", "closed")
-    if status != "open":
-        await q.answer("Сейчас оформление недоступно. Вывод открыт каждый день с 22:00 до 23:00.", show_alert=True)
-    else:
-        await q.message.answer("Вывод доступен. Отправьте /withdraw СУММА, например /withdraw 10")
-        await q.answer()
+    async with pool.acquire() as db:
+        balance = await db.fetchval("SELECT balance_cents FROM users WHERE telegram_id=$1", q.from_user.id) or 0
+    state = "🟢 Приём заявок на выплату открыт" if status == "open" else "🔴 Приём заявок на выплату закрыт"
+    body = (
+        "💸 <b>Вывод средств</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"💰 Доступно: <b>{balance/100:.2f} USDT</b>\n"
+        f"{state}\n\n"
+        "Запрос на выплату оформляется через команду /withdraw СУММА. "
+        "Заявка поступит на ручную проверку администраторам. "
+        "Автоматические CryptoBot/xRocket чеки в проекте пока не подключены."
+    )
+    b = InlineKeyboardBuilder()
+    b.button(text="🧾 МОИ ВЫПЛАТЫ", callback_data="payout:history")
+    b.button(text="👤 ПРОФИЛЬ", callback_data="profile")
+    b.button(text="🏠 ГЛАВНОЕ МЕНЮ", callback_data="home:show")
+    b.adjust(2, 1)
+    await q.message.answer(body, reply_markup=b.as_markup(), parse_mode="HTML")
+    await q.answer()
 
 @dp.message(Command("withdraw"))
 async def withdraw(m: Message):
