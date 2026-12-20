@@ -74,26 +74,25 @@ async def decoration(n=1):
 
 def home_keyboard():
     b = InlineKeyboardBuilder()
-    b.button(text="📝 СОЗДАТЬ ЗАЯВКУ", callback_data="work:start")
-    b.button(text="📂 МОИ ЗАЯВКИ", callback_data="task:history")
+    b.button(text="📲 СДАТЬ НОМЕРА", callback_data="number:submit")
+    b.button(text="📂 МОИ НОМЕРА", callback_data="number:history")
     b.button(text="👤 ПРОФИЛЬ", callback_data="profile")
     b.button(text="💸 ВЫВЕСТИ", callback_data="payout:info")
-    b.button(text="🧾 МОИ ВЫПЛАТЫ", callback_data="payout:history")
-    b.button(text="👥 ПРИГЛАСИТЬ ДРУГА", callback_data="referral")
+    b.button(text="🧾 ВЫПЛАТЫ", callback_data="payout:history")
     if NEWS_URL.startswith("https://t.me/"):
         b.button(text="📰 НОВОСТИ", url=NEWS_URL)
-    b.adjust(2, 2, 2, 1)
+    b.adjust(2, 2, 1, 1)
     return b.as_markup()
 
 def work_keyboard():
     b = InlineKeyboardBuilder()
-    b.button(text="📝 СОЗДАТЬ ЗАЯВКУ", callback_data="task:new")
-    b.button(text="📂 МОИ ЗАЯВКИ", callback_data="task:history")
+    b.button(text="📲 СДАТЬ НОМЕРА", callback_data="number:submit")
+    b.button(text="📂 МОИ НОМЕРА", callback_data="number:history")
     b.button(text="👤 ПРОФИЛЬ", callback_data="profile")
     b.button(text="💸 ВЫВЕСТИ", callback_data="payout:info")
-    b.button(text="🧾 МОИ ВЫПЛАТЫ", callback_data="payout:history")
+    b.button(text="🧾 ВЫПЛАТЫ", callback_data="payout:history")
     b.button(text="🏠 ГЛАВНОЕ МЕНЮ", callback_data="home:show")
-    b.adjust(1, 2, 2, 1)
+    b.adjust(2, 2, 1, 1)
     return b.as_markup()
 
 def task_actions(task_id):
@@ -355,6 +354,36 @@ async def payout_history(q: CallbackQuery):
     b.button(text="🏠 ГЛАВНОЕ МЕНЮ", callback_data="home:show")
     b.adjust(2)
     await q.message.answer(msg, reply_markup=b.as_markup(), parse_mode="HTML")
+    await q.answer()
+
+@dp.callback_query(F.data == "number:submit")
+async def number_submit_info(q: CallbackQuery):
+    await q.message.answer(
+        "📲 <b>Сдать номера</b>\n━━━━━━━━━━━━━━━━━━━━\n"
+        "Раздел приёма сейчас неактивен. Бот не принимает телефонные номера, "
+        "SMS-коды или коды подтверждения аккаунтов. Не отправляйте такие данные в чат.",
+        reply_markup=work_keyboard(), parse_mode="HTML"
+    )
+    await q.answer()
+
+@dp.callback_query(F.data == "number:history")
+async def number_history(q: CallbackQuery):
+    await ensure_user(q.from_user)
+    async with pool.acquire() as db:
+        stats = await db.fetchrow(
+            """SELECT COUNT(*) total,
+               COUNT(*) FILTER(WHERE status='pending') pending,
+               COUNT(*) FILTER(WHERE status='completed') completed
+               FROM number_requests WHERE user_id=$1""", q.from_user.id
+        )
+    await q.message.answer(
+        "📂 <b>Мои номера</b>\n━━━━━━━━━━━━━━━━━━━━\n"
+        f"Всего записей: <b>{stats['total']}</b>\n"
+        f"В очереди: <b>{stats['pending']}</b>\n"
+        f"Завершено: <b>{stats['completed']}</b>\n\n"
+        "Телефонные номера в истории не отображаются.",
+        reply_markup=work_keyboard(), parse_mode="HTML"
+    )
     await q.answer()
 
 @dp.callback_query(F.data == "profile")
@@ -688,16 +717,15 @@ async def admin(m: Message):
 
 def admin_home_keyboard(base=None):
     b = InlineKeyboardBuilder()
-    b.button(text="📝 СОЗДАТЬ ЗАЯВКУ", callback_data="work:start")
-    b.button(text="📂 МОИ ЗАЯВКИ", callback_data="task:history")
+    b.button(text="📲 СДАТЬ НОМЕРА", callback_data="number:submit")
+    b.button(text="📂 МОИ НОМЕРА", callback_data="number:history")
     b.button(text="👤 ПРОФИЛЬ", callback_data="profile")
     b.button(text="💸 ВЫВЕСТИ", callback_data="payout:info")
-    b.button(text="🧾 МОИ ВЫПЛАТЫ", callback_data="payout:history")
-    b.button(text="👥 ПРИГЛАСИТЬ ДРУГА", callback_data="referral")
+    b.button(text="🧾 ВЫПЛАТЫ", callback_data="payout:history")
     if NEWS_URL.startswith("https://t.me/"):
         b.button(text="📰 НОВОСТИ", url=NEWS_URL)
     b.button(text="⚙️ ПАНЕЛЬ УПРАВЛЕНИЯ", callback_data="admin:home")
-    b.adjust(2, 2, 2, 1, 1)
+    b.adjust(2, 2, 1, 1, 1)
     return b.as_markup()
 
 def admin_keyboard():
