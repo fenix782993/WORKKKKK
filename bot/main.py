@@ -187,7 +187,7 @@ async def submit_task(m: Message):
         import re
         match = re.search(r"(\d+)", raw)
         if not match:
-            return await m.answer("Укажите длительность в минутах и причину. Например: 25 минут — задание сорвалось.")
+            return await m.answer("Укажите длительность в минутах и кратко опишите ситуацию.")
         minutes = max(0, min(int(match.group(1)), 100000))
         async with pool.acquire() as db:
             task = await db.fetchrow("""UPDATE task_submissions SET status='expired',finished_at=NOW(),work_minutes=$1,outcome_note=$2
@@ -221,7 +221,7 @@ async def task_edit(q: CallbackQuery):
     if q.from_user.id not in TASK_DRAFTS:
         return await q.answer("Черновик не найден", show_alert=True)
     TASK_DRAFTS[q.from_user.id] = "awaiting_text"
-    await q.message.answer("Отправьте исправленное описание задания.")
+    await q.message.answer("Отправьте исправленный текст заявки.")
     await q.answer()
 
 @dp.callback_query(F.data == "task:cancel")
@@ -237,7 +237,7 @@ async def task_confirm(q: CallbackQuery):
         return await q.answer("Черновик не найден. Начните отправку заново.", show_alert=True)
     await ensure_user(q.from_user)
     async with pool.acquire() as c:
-        row = await c.fetchrow("INSERT INTO task_submissions(user_id,title,report) VALUES($1,$2,$3) RETURNING id", q.from_user.id, "Задание пользователя", report)
+        row = await c.fetchrow("INSERT INTO task_submissions(user_id,title,report) VALUES($1,$2,$3) RETURNING id", q.from_user.id, "Заявка пользователя", report)
         await audit(c, q.from_user.id, "task_submitted", row["id"])
     await q.message.answer(f"📨 <b>Заявка №{row['id']} отправлена</b>\nСтатус: <b>ОЖИДАЕТ НАЗНАЧЕНИЯ</b>\nПроверяющий появится после взятия заявки из очереди.", parse_mode="HTML")
     await q.answer("Заявка отправлена")
@@ -476,7 +476,7 @@ async def task_user_skip(q: CallbackQuery):
     if not ok:
         return await q.answer("Активная заявка не найдена.", show_alert=True)
     TASK_DRAFTS[q.from_user.id] = f"awaiting_failure:{tid}"
-    await q.message.answer("Напишите, сколько минут продержалось задание, и кратко укажите причину срыва. Например: 25 минут — задание сорвалось.")
+    await q.message.answer("Укажите длительность в минутах и кратко опишите ситуацию.")
     await q.answer()
 
 @dp.message(F.photo)
@@ -536,7 +536,7 @@ async def skip_task(q: CallbackQuery):
     if not await reviewer(q.from_user.id):
         return await q.answer("Нет доступа", show_alert=True)
     tid = int(q.data.rsplit(":", 1)[1])
-    await q.answer("Пропущено. Отчёт остаётся в общей очереди.")
+    await q.answer("Пропущено. Заявка остаётся в общей очереди.")
 
 @dp.message(Command("approve"))
 async def approve(m: Message):
@@ -596,7 +596,7 @@ async def work_status(m: Message):
     if len(p) != 2 or p[1] not in {"on", "off"}:
         return await m.answer("Формат: /work on или /work off")
     await set_setting("work_status", p[1], m.from_user.id)
-    await m.answer("🟢 WORK — приём отчётов открыт." if p[1] == "on" else "🔴 NOT WORK — приём заявок закрыт.")
+    await m.answer("🟢 Приём заявок открыт." if p[1] == "on" else "🔴 NOT WORK — приём заявок закрыт.")
 
 @dp.message(Command("payouts"))
 async def payout_status(m: Message):
