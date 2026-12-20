@@ -23,6 +23,7 @@ pool = None
 EMOJI_SETUP = {}
 TASK_DRAFTS = {}
 PROOF_UPLOADS = {}
+WITHDRAW_DRAFTS = set()
 ROLES = {"owner": "Владелец", "deputy": "Заместитель", "admin": "Администратор", "buyer": "Проверяющий", "user": "Пользователь"}
 
 async def audit(c, actor, action, target=None, details=None):
@@ -81,7 +82,7 @@ def home_keyboard():
     b.button(text="👥 ПРИГЛАСИТЬ ДРУГА", callback_data="referral")
     if NEWS_URL.startswith("https://t.me/"):
         b.button(text="📰 НОВОСТИ", url=NEWS_URL)
-    b.adjust(1, 2, 2, 2)
+    b.adjust(2, 2, 2, 1)
     return b.as_markup()
 
 def work_keyboard():
@@ -180,6 +181,30 @@ async def new_task(q: CallbackQuery):
 
 @dp.message(F.text & ~F.text.startswith("/"))
 async def submit_task(m: Message):
+    if m.from_user.id in WITHDRAW_DRAFTS:
+        WITHDRAW_DRAFTS.discard(m.from_user.id)
+        if await setting("payout_status", "closed") != "open":
+            return await m.answer("🔴 Приём заявок на выплату сейчас закрыт.")
+        try:
+            cents = round(float((m.text or "").strip().replace(",", ".")) * 100)
+        except ValueError:
+            return await m.answer("Введите сумму числом, например: 12.50")
+        if cents <= 0:
+            return await m.answer("Сумма должна быть больше нуля.")
+        async with pool.acquire() as c:
+            async with c.transaction():
+                balance = await c.fetchval("SELECT balance_cents FROM users WHERE telegram_id=$1 FOR UPDATE", m.from_user.id)
+                if balance is None or cents > balance:
+                    return await m.answer("Недостаточно средств на балансе.")
+                await c.execute("UPDATE users SET balance_cents=balance_cents-$1 WHERE telegram_id=$2", cents, m.from_user.id)
+                row = await c.fetchrow("INSERT INTO payout_requests(user_id,amount_cents) VALUES($1,$2) RETURNING id", m.from_user.id, cents)
+                await audit(c, m.from_user.id, "payout_requested", row["id"], str(cents))
+        return await m.answer(
+            f"💸 <b>Заявка на выплату №{row['id']} создана</b>\n"
+            f"Сумма: <b>{cents/100:.2f} USDT</b>\n"
+            "Статус: 🟡 На рассмотрении.",
+            parse_mode="HTML", reply_markup=home_keyboard()
+        )
     state = TASK_DRAFTS.get(m.from_user.id)
     if isinstance(state, str) and state.startswith("awaiting_failure:"):
         task_id = int(state.split(":", 1)[1])
@@ -384,16 +409,41 @@ async def payout_info(q: CallbackQuery):
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"💰 Доступно: <b>{balance/100:.2f} USDT</b>\n"
         f"{state}\n\n"
-        "Запрос на выплату оформляется через команду /withdraw СУММА. "
-        "Заявка поступит на ручную проверку администраторам. "
-        "Автоматические CryptoBot/xRocket чеки в проекте пока не подключены."
+        "Выберите оформление выплаты. Запрос проверяется администрацией вручную.\n"
+        "CryptoBot и xRocket пока не подключены — автоматическая отправка средств недоступна."
     )
     b = InlineKeyboardBuilder()
+    if status == "open" and balance > 0:
+        b.button(text="💸 ОФОРМИТЬ ВЫПЛАТУ", callback_data="payout:request")
     b.button(text="🧾 МОИ ВЫПЛАТЫ", callback_data="payout:history")
     b.button(text="👤 ПРОФИЛЬ", callback_data="profile")
     b.button(text="🏠 ГЛАВНОЕ МЕНЮ", callback_data="home:show")
-    b.adjust(2, 1)
+    b.adjust(1, 2, 1)
     await q.message.answer(body, reply_markup=b.as_markup(), parse_mode="HTML")
+    await q.answer()
+
+@dp.callback_query(F.data == "payout:request")
+async def payout_request_start(q: CallbackQuery):
+    if await setting("payout_status", "closed") != "open":
+        return await q.answer("Приём заявок на выплату закрыт.", show_alert=True)
+    async with pool.acquire() as db:
+        balance = await db.fetchval("SELECT balance_cents FROM users WHERE telegram_id=$1", q.from_user.id) or 0
+    if balance <= 0:
+        return await q.answer("На балансе пока нет средств.", show_alert=True)
+    WITHDRAW_DRAFTS.add(q.from_user.id)
+    await q.message.answer(
+        f"💸 <b>Новая заявка на выплату</b>\n"
+        f"Доступно: <b>{balance/100:.2f} USDT</b>\n\n"
+        "Введите сумму в USDT, например <code>12.50</code>.\n"
+        "Запрос будет отправлен администрации на ручную проверку.",
+        parse_mode="HTML"
+    )
+    await q.answer()
+
+@dp.callback_query(F.data == "payout:cancel")
+async def payout_request_cancel(q: CallbackQuery):
+    WITHDRAW_DRAFTS.discard(q.from_user.id)
+    await q.message.answer("Оформление выплаты отменено.", reply_markup=home_keyboard())
     await q.answer()
 
 @dp.message(Command("withdraw"))
@@ -639,11 +689,15 @@ async def admin(m: Message):
 def admin_home_keyboard(base=None):
     b = InlineKeyboardBuilder()
     b.button(text="📝 СОЗДАТЬ ЗАЯВКУ", callback_data="work:start")
-    b.button(text="👤 МОЙ ПРОФИЛЬ", callback_data="profile")
+    b.button(text="📂 МОИ ЗАЯВКИ", callback_data="task:history")
+    b.button(text="👤 ПРОФИЛЬ", callback_data="profile")
+    b.button(text="💸 ВЫВЕСТИ", callback_data="payout:info")
+    b.button(text="🧾 МОИ ВЫПЛАТЫ", callback_data="payout:history")
+    b.button(text="👥 ПРИГЛАСИТЬ ДРУГА", callback_data="referral")
     if NEWS_URL.startswith("https://t.me/"):
         b.button(text="📰 НОВОСТИ", url=NEWS_URL)
     b.button(text="⚙️ ПАНЕЛЬ УПРАВЛЕНИЯ", callback_data="admin:home")
-    b.adjust(1, 2, 1)
+    b.adjust(2, 2, 2, 1, 1)
     return b.as_markup()
 
 def admin_keyboard():
