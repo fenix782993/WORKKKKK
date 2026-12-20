@@ -73,8 +73,8 @@ async def decoration(n=1):
 
 def home_keyboard():
     b = InlineKeyboardBuilder()
-    b.button(text="📤 СДАТЬ РАБОТУ", callback_data="work:start")
-    b.button(text="📋 МОИ ЗАЯВКИ", callback_data="task:history")
+    b.button(text="📝 СОЗДАТЬ ЗАЯВКУ", callback_data="work:start")
+    b.button(text="📂 МОИ ЗАЯВКИ", callback_data="task:history")
     b.button(text="👤 ПРОФИЛЬ", callback_data="profile")
     b.button(text="💸 ВЫВЕСТИ", callback_data="payout:info")
     b.button(text="🧾 МОИ ВЫПЛАТЫ", callback_data="payout:history")
@@ -86,8 +86,8 @@ def home_keyboard():
 
 def work_keyboard():
     b = InlineKeyboardBuilder()
-    b.button(text="📤 СДАТЬ РАБОТУ", callback_data="task:new")
-    b.button(text="📋 МОИ ЗАЯВКИ", callback_data="task:history")
+    b.button(text="📝 СОЗДАТЬ ЗАЯВКУ", callback_data="task:new")
+    b.button(text="📂 МОИ ЗАЯВКИ", callback_data="task:history")
     b.button(text="👤 ПРОФИЛЬ", callback_data="profile")
     b.button(text="💸 ВЫВЕСТИ", callback_data="payout:info")
     b.button(text="🧾 МОИ ВЫПЛАТЫ", callback_data="payout:history")
@@ -146,16 +146,16 @@ async def begin_work(q: CallbackQuery):
     await ensure_user(q.from_user)
     if await setting("work_status", "off") != "on":
         await q.message.answer(
-            "📤 <b>Сдать работу</b>\n"
+            "📤 <b>Новая заявка</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
             "🔴 Приём заявок временно закрыт. Попробуйте позже.",
             reply_markup=home_keyboard(), parse_mode="HTML"
         )
         return await q.answer()
     await q.message.answer(
-        "📤 <b>Сдать работу</b>\n"
+        "📤 <b>Новая заявка</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        "Опишите обычную выполненную работу. Не отправляйте телефонные номера, "
+        "Опишите ваш запрос. Не отправляйте телефонные номера, "
         "коды подтверждения, пароли или данные для входа.\n\n"
         "<i>Нажмите кнопку ниже, чтобы начать:</i>",
         reply_markup=work_keyboard(), parse_mode="HTML"
@@ -165,13 +165,13 @@ async def begin_work(q: CallbackQuery):
 @dp.callback_query(F.data == "task:new")
 async def new_task(q: CallbackQuery):
     if await setting("work_status", "off") != "on":
-        await q.answer("Приём заданий сейчас закрыт.", show_alert=True)
+        await q.answer("Приём заявок сейчас закрыт.", show_alert=True)
         return
     TASK_DRAFTS[q.from_user.id] = "awaiting_text"
     await q.message.answer(
-        "<b>📤 НОВОЕ ЗАДАНИЕ</b>\n"
+        "<b>📤 НОВАЯ ЗАЯВКА</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
-        "Опишите, что нужно выполнить, и добавьте необходимые детали.\n\n"
+        "Опишите ваш запрос и добавьте необходимые детали.\n\n"
         "После отправки вы сможете проверить текст и подтвердить заявку.\n"
         "<i>Не указывайте личные данные, пароли или коды доступа.</i>",
         parse_mode="HTML"
@@ -207,7 +207,7 @@ async def submit_task(m: Message):
         raise SkipHandler
     report = (m.text or "").strip()[:4000]
     if len(report) < 10:
-        return await m.answer("Опишите задание подробнее (минимум 10 символов).")
+        return await m.answer("Добавьте подробности (минимум 10 символов).")
     TASK_DRAFTS[m.from_user.id] = report
     b = InlineKeyboardBuilder()
     b.button(text="✅ ПОДТВЕРДИТЬ ОТПРАВКУ", callback_data="task:confirm")
@@ -272,7 +272,7 @@ async def task_history(q: CallbackQuery):
             lines.append("────────────────")
         msg = "\n".join(lines)
     b = InlineKeyboardBuilder()
-    b.button(text="📤 СДАТЬ ЕЩЁ", callback_data="work:start")
+    b.button(text="📝 СОЗДАТЬ ЕЩЁ", callback_data="work:start")
     b.button(text="🔄 ОБНОВИТЬ", callback_data="task:history")
     b.button(text="🏠 ГЛАВНОЕ МЕНЮ", callback_data="home:show")
     b.adjust(2, 1)
@@ -370,7 +370,7 @@ async def profile(q: CallbackQuery):
 async def referral(q: CallbackQuery):
     me = await q.bot.get_me()
     await q.message.answer(f"Ваша ссылка для приглашения:\n<code>https://t.me/{me.username}?start=ref{q.from_user.id}</code>\n"
-                           "Бонус 10% начисляется только с вознаграждения за подтверждённые задания приглашённого.", parse_mode="HTML")
+                           "Приглашайте друзей по своей ссылке.", parse_mode="HTML")
     await q.answer()
 
 @dp.callback_query(F.data == "payout:info")
@@ -426,9 +426,9 @@ async def queue(m: Message):
     async with pool.acquire() as c:
         rows = await c.fetch("SELECT id,user_id,title,report,created_at FROM task_submissions WHERE status='pending' ORDER BY created_at LIMIT 20")
     if not rows:
-        return await m.answer("📭 Очередь отчётов пуста.")
+        return await m.answer("📭 Очередь заявок пуста.")
     for r in rows:
-        await m.answer(f"<b>Отчёт №{r['id']}</b> · пользователь <code>{r['user_id']}</code>\n{html.escape(r['report'][:2500])}",
+        await m.answer(f"<b>Заявка №{r['id']}</b> · пользователь <code>{r['user_id']}</code>\n{html.escape(r['report'][:2500])}",
                         reply_markup=task_actions(r["id"]), parse_mode="HTML")
 
 @dp.callback_query(F.data.startswith("task:claim:"))
@@ -442,7 +442,7 @@ async def claim_task(q: CallbackQuery):
         if r:
             await audit(c, q.from_user.id, "task_claimed", tid)
     if not r:
-        return await q.answer("Отчёт уже взят или недоступен.", show_alert=True)
+        return await q.answer("Заявка уже взята или недоступна.", show_alert=True)
     await q.message.edit_reply_markup(reply_markup=None)
     async with pool.acquire() as db:
         user_id = await db.fetchval("SELECT user_id FROM task_submissions WHERE id=$1", tid)
@@ -559,7 +559,7 @@ async def approve(m: Message):
             reward_cents=$2,reviewer_id=$3 WHERE id=$1 AND status='claimed' AND reviewer_id=$3 RETURNING user_id""",
             tid, reward, m.from_user.id)
             if not task:
-                return await m.answer("Отчёт не найден или не закреплён за вами.")
+                return await m.answer("Заявка не найдена или не закреплена за вами.")
             uid = task["user_id"]
             await c.execute("UPDATE users SET balance_cents=balance_cents+$1 WHERE telegram_id=$2", reward, uid)
             ref = await c.fetchval("SELECT inviter_id FROM referrals WHERE invited_id=$1", uid)
@@ -568,9 +568,9 @@ async def approve(m: Message):
                 await c.execute("UPDATE users SET balance_cents=balance_cents+$1 WHERE telegram_id=$2", bonus, ref)
                 await c.execute("INSERT INTO audit_log(actor_id,action,target_id,details) VALUES($1,'referral_bonus',$2,$3)", m.from_user.id, str(ref), f"task={tid};cents={bonus}")
             await audit(c, m.from_user.id, "task_approved", tid, f"reward_cents={reward}")
-    await m.answer(f"✅ Отчёт №{tid} подтверждён. Начислено {reward/100:.2f}.")
+    await m.answer(f"✅ Заявка №{tid} подтверждён. Начислено {reward/100:.2f}.")
     try:
-        await m.bot.send_message(uid, f"✅ Ваш отчёт №{tid} подтверждён. Начислено: {reward/100:.2f}.")
+        await m.bot.send_message(uid, f"✅ Ваша заявка №{tid} подтверждён. Начислено: {reward/100:.2f}.")
     except Exception:
         pass
 
@@ -586,7 +586,7 @@ async def reject(m: Message):
         WHERE id=$1 AND status='claimed' AND reviewer_id=$2 RETURNING user_id""", int(p[1]), m.from_user.id)
         if r:
             await audit(c, m.from_user.id, "task_rejected", p[1])
-    await m.answer("Отчёт отклонён." if r else "Отчёт не найден или не закреплён за вами.")
+    await m.answer("Заявка отклонена." if r else "Заявка не найдена или не закреплена за вами.")
 
 @dp.message(Command("work"))
 async def work_status(m: Message):
@@ -596,7 +596,7 @@ async def work_status(m: Message):
     if len(p) != 2 or p[1] not in {"on", "off"}:
         return await m.answer("Формат: /work on или /work off")
     await set_setting("work_status", p[1], m.from_user.id)
-    await m.answer("🟢 WORK — приём отчётов открыт." if p[1] == "on" else "🔴 NOT WORK — приём отчётов закрыт.")
+    await m.answer("🟢 WORK — приём отчётов открыт." if p[1] == "on" else "🔴 NOT WORK — приём заявок закрыт.")
 
 @dp.message(Command("payouts"))
 async def payout_status(m: Message):
@@ -633,12 +633,12 @@ async def admin(m: Message):
         users = await c.fetchval("SELECT COUNT(*) FROM users")
         audit_rows = await c.fetch("SELECT actor_id,action,target_id,created_at FROM audit_log ORDER BY id DESC LIMIT 10")
     log = "\n".join(f"{x['created_at']:%d.%m %H:%M} · {x['actor_id']} · {x['action']} · {x['target_id'] or '—'}" for x in audit_rows)
-    await m.answer(f"<b>♛ OWNER CONTROL</b>\n👥 Пользователи: {users}\n📨 Отчёты: {stats['total']}\n⏳ Ожидают: {stats['pending']}\n✅ Подтверждены: {stats['completed']}\n💰 Начислено: {stats['rewards']/100:.2f}\n\n<b>Последние действия:</b>\n{html.escape(log or 'Нет записей')}\n\nКоманды: /work on|off · /payouts on|off · /queue", parse_mode="HTML")
+    await m.answer(f"<b>♛ OWNER CONTROL</b>\n👥 Пользователи: {users}\n📨 Заявки: {stats['total']}\n⏳ Ожидают: {stats['pending']}\n✅ Подтверждены: {stats['completed']}\n💰 Начислено: {stats['rewards']/100:.2f}\n\n<b>Последние действия:</b>\n{html.escape(log or 'Нет записей')}\n\nКоманды: /work on|off · /payouts on|off · /queue", parse_mode="HTML")
 
 
 def admin_home_keyboard(base=None):
     b = InlineKeyboardBuilder()
-    b.button(text="🚀 НАЧАТЬ РАБОТУ", callback_data="work:start")
+    b.button(text="📝 СОЗДАТЬ ЗАЯВКУ", callback_data="work:start")
     b.button(text="👤 МОЙ ПРОФИЛЬ", callback_data="profile")
     if NEWS_URL.startswith("https://t.me/"):
         b.button(text="📰 НОВОСТИ", url=NEWS_URL)
@@ -649,8 +649,8 @@ def admin_home_keyboard(base=None):
 def admin_keyboard():
     b = InlineKeyboardBuilder()
     b.button(text="👥 Пользователи и ID", callback_data="admin:users")
-    b.button(text="📨 Очередь отчётов", callback_data="admin:queue")
-    b.button(text="🚀 Приём работы", callback_data="admin:toggle_work")
+    b.button(text="📂 Очередь заявок", callback_data="admin:queue")
+    b.button(text="📝 Приём заявок", callback_data="admin:toggle_work")
     b.button(text="💸 Выплаты", callback_data="admin:toggle_payout")
     b.button(text="📊 Статистика", callback_data="admin:stats")
     b.button(text="✨ Настроить Premium Emoji", callback_data="admin:emoji")
@@ -771,7 +771,7 @@ async def admin_stats(q: CallbackQuery):
         reports=await db.fetchval("SELECT COUNT(*) FROM task_submissions")
         pending=await db.fetchval("SELECT COUNT(*) FROM task_submissions WHERE status='pending'")
         payouts=await db.fetchval("SELECT COUNT(*) FROM payout_requests WHERE status='pending'")
-    await q.message.answer(f"<b>📊 Статистика</b>\nПользователи: {users}\nОтчёты: {reports} (ожидают: {pending})\nЗаявки на выплату: {payouts}",parse_mode="HTML",reply_markup=admin_keyboard())
+    await q.message.answer(f"<b>📊 Статистика</b>\nПользователи: {users}\nЗаявки: {reports} (ожидают: {pending})\nЗаявки на выплату: {payouts}",parse_mode="HTML",reply_markup=admin_keyboard())
     await q.answer()
 
 @dp.callback_query(F.data == "admin:users")
@@ -828,10 +828,10 @@ async def admin_queue(q: CallbackQuery):
     async with pool.acquire() as db:
         rows=await db.fetch("SELECT id,user_id,report FROM task_submissions WHERE status='pending' ORDER BY created_at LIMIT 15")
     if not rows:
-        await q.message.answer("📭 Очередь отчётов пуста.",reply_markup=admin_keyboard())
+        await q.message.answer("📭 Очередь заявок пуста.",reply_markup=admin_keyboard())
     else:
         for r in rows:
-            await q.message.answer(f"<b>Отчёт №{r['id']}</b> · ID <code>{r['user_id']}</code>\n{html.escape(r['report'][:2000])}",reply_markup=task_actions(r['id']),parse_mode="HTML")
+            await q.message.answer(f"<b>Заявка №{r['id']}</b> · ID <code>{r['user_id']}</code>\n{html.escape(r['report'][:2000])}",reply_markup=task_actions(r['id']),parse_mode="HTML")
     await q.answer()
 
 
@@ -855,7 +855,7 @@ async def main():
             ON CONFLICT(telegram_id) DO UPDATE SET role='owner'""", owner)
     bot = Bot(TOKEN)
     async def health(request):
-        return web.json_response({"status": "ok", "service": "WORK team LaFenix"})
+        return web.json_response({"status": "ok", "service": "LaFenix Rent"})
     app = web.Application()
     app.router.add_get("/", health)
     app.router.add_get("/healthz", health)
