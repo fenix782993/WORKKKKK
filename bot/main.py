@@ -114,20 +114,22 @@ async def start(m: Message):
     if len(parts) == 2 and parts[1].startswith("ref") and parts[1][3:].isdigit():
         ref = int(parts[1][3:])
     await ensure_user(m.from_user, ref)
-    # Keep /start independent from image files, custom emoji entities and HTML parsing.
     kb = home_keyboard()
     if await manager(m.from_user.id):
         kb = admin_home_keyboard(kb)
-    await m.answer(
-        "✦ <b>WORK TEAM LAFENIX</b> ✦\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        "Добро пожаловать в рабочий кабинет.\n\n"
-        "📨 Отправляйте задания и отслеживайте их статус.\n"
-        "💰 Следите за балансом и выплатами.\n"
-        "📋 Просматривайте историю активности.\n\n"
-        "<i>Выберите нужный раздел ниже.</i>",
-        reply_markup=kb
+    caption = (
+        "💚 <b>WEBFENIX</b> · ЛИЧНЫЙ КАБИНЕТ\\n"
+        "━━━━━━━━━━━━━━━━━━━━\\n"
+        "Добро пожаловать! Здесь доступны ваш профиль, история заявок "
+        "и выплаты.\\n\\n"
+        "<i>Выберите нужный раздел ниже 👇</i>"
     )
+    banner = Path(__file__).resolve().parent.parent / "assets" / "logo.png"
+    if banner.is_file():
+        await m.answer_photo(FSInputFile(banner), caption=caption, reply_markup=kb, parse_mode="HTML")
+    else:
+        await m.answer(caption, reply_markup=kb, parse_mode="HTML")
+
 
 @dp.callback_query(F.data == "work:start")
 async def begin_work(q: CallbackQuery):
