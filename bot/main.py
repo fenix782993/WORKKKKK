@@ -82,12 +82,12 @@ def home_keyboard():
 
 def work_keyboard():
     b = InlineKeyboardBuilder()
-    b.button(text="📤 СДАТЬ ВЦ", callback_data="task:new")
-    b.button(text="✦ ВЫПЛАТЫ ✦", callback_data="payout:info")
-    b.button(text="✦ МОЙ ПРОФИЛЬ ✦", callback_data="profile")
-    b.button(text="✦ ПРИГЛАСИТЬ ДРУГА ✦", callback_data="referral")
-    b.button(text="📋 ИСТОРИЯ ЗАЯВОК", callback_data="task:history")
-    b.adjust(2, 2, 1)
+    b.button(text="📤 СДАТЬ ЗАДАНИЕ", callback_data="task:new")
+    b.button(text="💸 ВЫВОД СРЕДСТВ", callback_data="payout:info")
+    b.button(text="👤 МОЙ ПРОФИЛЬ", callback_data="profile")
+    b.button(text="👥 ПРИГЛАСИТЬ ДРУГА", callback_data="referral")
+    b.button(text="📋 ИСТОРИЯ ЗАДАНИЙ", callback_data="task:history")
+    b.adjust(1, 2, 2)
     return b.as_markup()
 
 def task_actions(task_id):
@@ -116,10 +116,13 @@ async def start(m: Message):
     if await manager(m.from_user.id):
         kb = admin_home_keyboard(kb)
     await m.answer(
-        "♛ WORK TEAM LAFENIX\n"
-        "Рабочее пространство проекта\n\n"
-        "Выполняйте задания, отправляйте отчёты и следите за балансом.\n\n"
-        "Нажмите кнопку, чтобы начать.",
+        "✦ <b>WORK TEAM LAFENIX</b> ✦\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "Добро пожаловать в рабочий кабинет.\n\n"
+        "📨 Отправляйте задания и отслеживайте их статус.\n"
+        "💰 Следите за балансом и выплатами.\n"
+        "📋 Просматривайте историю активности.\n\n"
+        "<i>Выберите нужный раздел ниже.</i>",
         reply_markup=kb
     )
 
@@ -129,7 +132,14 @@ async def begin_work(q: CallbackQuery):
     if await setting("work_status", "off") != "on":
         await q.answer("Сейчас задания недоступны. Бот работает ПН–ПТ.", show_alert=True)
         return
-    await q.message.answer("<b><i>✦ РАБОЧЕЕ МЕНЮ ✦</i></b>\n━━━━━━━━━━━━━━━━━━\n<i>Выберите нужный раздел:</i>", reply_markup=work_keyboard(), parse_mode="HTML")
+    await q.message.answer(
+        "<b>📋 РАБОЧИЙ КАБИНЕТ</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "Здесь можно отправить новое задание, посмотреть историю, "
+        "проверить профиль и запросить выплату.\n\n"
+        "<i>Выберите действие:</i>",
+        reply_markup=work_keyboard(), parse_mode="HTML"
+    )
     await q.answer()
 
 @dp.callback_query(F.data == "task:new")
@@ -138,7 +148,14 @@ async def new_task(q: CallbackQuery):
         await q.answer("Приём заданий сейчас закрыт.", show_alert=True)
         return
     TASK_DRAFTS[q.from_user.id] = "awaiting_text"
-    await q.message.answer("Опишите задание и что требуется выполнить одним сообщением. Не отправляйте номера телефонов, пароли или коды подтверждения.")
+    await q.message.answer(
+        "<b>📤 НОВОЕ ЗАДАНИЕ</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "Опишите, что нужно выполнить, и добавьте необходимые детали.\n\n"
+        "После отправки вы сможете проверить текст и подтвердить заявку.\n"
+        "<i>Не указывайте личные данные, пароли или коды доступа.</i>",
+        parse_mode="HTML"
+    )
     await q.answer()
 
 @dp.message(F.text & ~F.text.startswith("/"))
