@@ -126,7 +126,7 @@ async def start(m: Message):
             FROM task_submissions WHERE user_id=$1""", m.from_user.id)
     status = "🟢 Приём заявок открыт" if await setting("work_status", "off") == "on" else "🔴 Приём заявок закрыт"
     caption = (
-        "💚 <b>Привет, WEBFENIX!</b>\n"
+        "💚 <b>Привет, LaFenix Rent!</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"💰 Баланс: <b>{user['balance_cents']/100:.2f} USDT</b>\n"
         f"📥 Ваших заявок: <b>{stats['total']}</b> · в очереди: <b>{stats['pending']}</b>\n"
@@ -290,7 +290,7 @@ async def show_home(q: CallbackQuery):
             FROM task_submissions WHERE user_id=$1""", q.from_user.id)
     status = "🟢 Приём заявок открыт" if await setting("work_status", "off") == "on" else "🔴 Приём заявок закрыт"
     msg = (
-        "💚 <b>WEBFENIX · Главное меню</b>\n"
+        "💚 <b>LaFenix Rent · Главное меню</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"💰 Баланс: <b>{u['balance_cents']/100:.2f} USDT</b>\n"
         f"📥 Заявок в очереди: <b>{stats['pending']}</b>\n"
