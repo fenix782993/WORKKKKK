@@ -118,10 +118,10 @@ async def start(m: Message):
     if await manager(m.from_user.id):
         kb = admin_home_keyboard(kb)
     caption = (
-        "💚 <b>WEBFENIX</b> · ЛИЧНЫЙ КАБИНЕТ\\n"
-        "━━━━━━━━━━━━━━━━━━━━\\n"
+        "💚 <b>WEBFENIX</b> · ЛИЧНЫЙ КАБИНЕТ\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
         "Добро пожаловать! Здесь доступны ваш профиль, история заявок "
-        "и выплаты.\\n\\n"
+        "и выплаты.\n\n"
         "<i>Выберите нужный раздел ниже 👇</i>"
     )
     banner = Path(__file__).resolve().parent.parent / "assets" / "logo.png"
